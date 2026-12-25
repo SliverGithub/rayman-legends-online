@@ -1,0 +1,18 @@
+# runtime data / builds
+online/data/
+online-rust/target/
+tools/*/out/
+out/
+target/
+data/
+
+# binaries
+*.exe
+*.dll
+*.iso
+
+# logs / caches / saves
+*.log
+__pycache__/
+.wwt-save/
+.DS_Store

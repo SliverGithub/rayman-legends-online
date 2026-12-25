@@ -1,0 +1,10 @@
+{
+  "pool": [
+    { "map": "goingup", "rule": "challenge_goingup_main", "metric": "distance" },
+    { "map": "goingdown/spikyroad", "rule": "challenge_run_main", "metric": "distance" },
+    { "map": "run/challengerun", "rule": "challenge_run_main", "metric": "time" },
+    { "map": "musical", "rule": "challenge_run_main", "metric": "time" },
+    { "map": "shaolinplaza", "rule": "challenge_run_main", "metric": "time" },
+    { "map": "drc/drc_run", "rule": "challenge_run_main", "metric": "time" }
+  ]
+}
