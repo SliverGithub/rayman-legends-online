@@ -7,8 +7,9 @@ use std::collections::HashMap;
 use std::env;
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream, UdpSocket};
+use std::net::{IpAddr, TcpListener, TcpStream, UdpSocket};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -16,7 +17,15 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 const DAY_MS: i64 = 86_400_000;
 const WEEK_MS: i64 = 7 * DAY_MS;
 const MAX_BODY: usize = 32 << 10;
+const MAX_REQUEST_BODY: usize = 1 << 20;
+const MAX_GHOST_BODY: usize = 1 << 20;
 const MAX_UDP_BODY: usize = 64 << 10;
+const MAX_RMC: usize = 256 << 10;
+const MAX_PLAYERS: usize = 5000;
+const MAX_FRIENDS: usize = 256;
+const MAX_IDENTITIES: usize = 4096;
+const MAX_CONNECTIONS: usize = 128;
+const LOG_ROTATE_BYTES: u64 = 4 << 20;
 const FREQUENCIES: [&str; 2] = ["daily", "weekly"];
 const METRICS: [&str; 3] = ["time", "distance", "lums"];
 const LIMITS: [(&str, f64); 5] = [
@@ -570,8 +579,8 @@ struct AppState {
     sessions: HashMap<u8, Session>,
     pending_syn: HashMap<u8, u32>,
     identity_by_ip: HashMap<String, String>,
-    last_identity: Option<String>,
     last_save_id: u32,
+    rate_buckets: HashMap<String, (i64, f64)>,
 }
 
 #[derive(Clone, Debug)]
@@ -693,8 +702,8 @@ impl AppState {
             sessions: HashMap::new(),
             pending_syn: HashMap::new(),
             identity_by_ip: HashMap::new(),
-            last_identity: None,
             last_save_id: 0,
+            rate_buckets: HashMap::new(),
         };
         app.remember_active(now_ms());
         app.save();
@@ -704,6 +713,17 @@ impl AppState {
     fn player_for(&mut self, identity: &str) -> Player {
         if let Some(p) = self.state.players.get(identity) {
             return p.clone();
+        }
+        if self.state.players.len() >= MAX_PLAYERS {
+            return Player {
+                pid: PRUDP_PID,
+                ubi_id: format!("player-{}", PRUDP_PID),
+                name: "Player".to_string(),
+                country: "PL".to_string(),
+                friends: Vec::new(),
+                friend_requests: Vec::new(),
+                stats: PlayerStats::default(),
+            };
         }
         let pid = self.state.next_pid.max(1000);
         self.state.next_pid = pid + 1;
@@ -771,12 +791,12 @@ impl AppState {
 
     fn add_friend_mutual(&mut self, a: &str, b: &str) {
         if let Some(pa) = self.state.players.get_mut(a) {
-            if !pa.friends.iter().any(|f| f == b) {
+            if pa.friends.len() < MAX_FRIENDS && !pa.friends.iter().any(|f| f == b) {
                 pa.friends.push(b.to_string());
             }
         }
         if let Some(pb) = self.state.players.get_mut(b) {
-            if !pb.friends.iter().any(|f| f == a) {
+            if pb.friends.len() < MAX_FRIENDS && !pb.friends.iter().any(|f| f == a) {
                 pb.friends.push(a.to_string());
             }
         }
@@ -812,7 +832,9 @@ impl AppState {
             .unwrap_or(false);
         if !already {
             if let Some(p) = self.state.players.get_mut(to) {
-                p.friend_requests.push(from.to_string());
+                if p.friend_requests.len() < MAX_FRIENDS {
+                    p.friend_requests.push(from.to_string());
+                }
             }
         }
         "request_sent"
@@ -969,22 +991,41 @@ impl AppState {
         changed
     }
 
+    fn remember_identity(&mut self, client_key: &str, identity: &str) {
+        if !self.identity_by_ip.contains_key(client_key) && self.identity_by_ip.len() >= MAX_IDENTITIES {
+            self.identity_by_ip.clear();
+        }
+        self.identity_by_ip.insert(client_key.to_string(), identity.to_string());
+    }
+
+    fn allow_rate(&mut self, key: &str, now: i64, per_sec: f64, burst: f64) -> bool {
+        if !self.rate_buckets.contains_key(key) && self.rate_buckets.len() >= MAX_IDENTITIES {
+            self.rate_buckets.clear();
+        }
+        let e = self.rate_buckets.entry(key.to_string()).or_insert((now, burst));
+        let elapsed = ((now - e.0).max(0) as f64) / 1000.0;
+        e.1 = (e.1 + elapsed * per_sec).min(burst);
+        e.0 = now;
+        if e.1 >= 1.0 {
+            e.1 -= 1.0;
+            true
+        } else {
+            false
+        }
+    }
+
     fn identity_for(&mut self, session: &mut Session, client_key: &str, hint: Option<&str>) -> String {
         if let Some(h) = hint.filter(|s| !s.trim().is_empty()) {
             session.identity = Some(h.to_string());
-            self.identity_by_ip.insert(client_key.to_string(), h.to_string());
+            self.remember_identity(client_key, h);
             return h.to_string();
         }
         if let Some(id) = &session.identity {
             return id.clone();
         }
-        if let Some(id) = self.identity_by_ip.get(client_key) {
+        if let Some(id) = self.identity_by_ip.get(client_key).cloned() {
             session.identity = Some(id.clone());
-            return id.clone();
-        }
-        if let Some(id) = &self.last_identity {
-            session.identity = Some(id.clone());
-            return id.clone();
+            return id;
         }
         let id = format!("anon-{}", PRUDP_PID);
         session.identity = Some(id.clone());
@@ -1181,13 +1222,21 @@ impl AppState {
         out
     }
 
-    fn admin_allowed(&self, headers: &HashMap<String, String>, query: &HashMap<String, String>) -> bool {
+    fn admin_allowed(&self, headers: &HashMap<String, String>) -> bool {
         let token = match &self.admin_token {
             Some(t) => t,
             None => return false,
         };
-        let given = headers.get("x-admin-token").cloned().or_else(|| query.get("token").cloned());
-        given.as_deref() == Some(token.as_str())
+        let Some(given) = headers.get("x-admin-token") else { return false };
+        let (a, b) = (given.as_bytes(), token.as_bytes());
+        if a.len() != b.len() {
+            return false;
+        }
+        let mut diff = 0u8;
+        for i in 0..a.len() {
+            diff |= a[i] ^ b[i];
+        }
+        diff == 0
     }
 
     fn parse_json_body(body: &[u8]) -> Result<Value, (u16, Value)> {
@@ -1247,6 +1296,9 @@ impl AppState {
                     "requestNames": self.friend_request_names_for(&player),
                     "created": false,
                 }));
+            }
+            if self.state.players.len() >= MAX_PLAYERS {
+                return (503, json!({"error": "player limit reached"}));
             }
             let player = self.player_for(&player_id);
             if let Some(name) = obj.get("name").and_then(|v| v.as_str()) {
@@ -1629,7 +1681,7 @@ impl AppState {
             }
         }
         if path == "/api/admin/state" && method == "GET" {
-            if !self.admin_allowed(headers, query) {
+            if !self.admin_allowed(headers) {
                 return (403, json!({"error": "admin token required"}));
             }
             let scored_challenges = self.state.scores.values().filter(|s| !s.is_empty()).count();
@@ -1644,7 +1696,7 @@ impl AppState {
             }));
         }
         if path == "/api/admin/pin" && method == "POST" {
-            if !self.admin_allowed(headers, query) {
+            if !self.admin_allowed(headers) {
                 return (403, json!({"error": "admin token required"}));
             }
             let body = match Self::parse_json_body(body) {
@@ -1692,7 +1744,7 @@ impl AppState {
             return (200, json!({"challenge": challenge}));
         }
         if path == "/api/admin/pin" && method == "DELETE" {
-            if !self.admin_allowed(headers, query) {
+            if !self.admin_allowed(headers) {
                 return (403, json!({"error": "admin token required"}));
             }
             let id = query.get("challenge").cloned().unwrap_or_default();
@@ -1713,7 +1765,7 @@ impl AppState {
             return (200, json!({"cleared": id, "challenge": base}));
         }
         if path == "/api/admin/reset" && method == "POST" {
-            if !self.admin_allowed(headers, query) {
+            if !self.admin_allowed(headers) {
                 return (403, json!({"error": "admin token required"}));
             }
             let body = match Self::parse_json_body(body) {
@@ -1901,6 +1953,35 @@ fn api_actor(headers: &HashMap<String, String>, claimed: &str) -> Result<String,
         return Err((403, json!({"error": "playerId mismatch"})));
     }
     Ok(token.to_string())
+}
+
+fn hex_preview(bytes: &[u8], cap: usize) -> String {
+    let mut out = hex_encode(&bytes[..bytes.len().min(cap)]);
+    if bytes.len() > cap {
+        out.push_str("...");
+    }
+    out
+}
+
+fn short_id(id: &str) -> String {
+    id.chars().take(8).collect()
+}
+
+fn redacted_headers(headers: &HashMap<String, String>) -> HashMap<String, String> {
+    let mut out = headers.clone();
+    for k in ["x-player-token", "x-admin-token", "authorization", "cookie"] {
+        if out.contains_key(k) {
+            out.insert(k.to_string(), "<redacted>".to_string());
+        }
+    }
+    out
+}
+
+fn valid_ubistorage_key(key: &str) -> bool {
+    !key.is_empty()
+        && key.len() <= 64
+        && key.chars().all(|c| c.is_ascii_hexdigit() || c == '_')
+        && key.chars().any(|c| c.is_ascii_hexdigit())
 }
 
 fn percent_decode(s: &str) -> Result<String, ()> {
@@ -2144,17 +2225,22 @@ fn rmc_error(proto: u32, call_id: u32, code: u32) -> Vec<u8> {
 }
 
 impl AppState {
-    fn append_udp_log(&self, line: &str) {
-        let now = now_ms();
-        let iso = format!("{}", now);
-        if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(self.data_dir.join("udp.log")) {
-            let _ = writeln!(f, "{} {}", iso, line);
+    fn append_log_file(&self, name: &str, line: &str) {
+        let path = self.data_dir.join(name);
+        if let Ok(md) = fs::metadata(&path) {
+            if md.len() > LOG_ROTATE_BYTES {
+                let _ = fs::rename(&path, self.data_dir.join(format!("{}.1", name)));
+            }
         }
-    }
-    fn append_request_log(&self, line: &str) {
-        if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(self.data_dir.join("requests.log")) {
+        if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&path) {
             let _ = writeln!(f, "{} {}", now_ms(), line);
         }
+    }
+    fn append_udp_log(&self, line: &str) {
+        self.append_log_file("udp.log", line);
+    }
+    fn append_request_log(&self, line: &str) {
+        self.append_log_file("requests.log", line);
     }
 
     fn ols_active_by_mode(&self, now: i64) -> [Option<Challenge>; 4] {
@@ -2230,8 +2316,7 @@ impl AppState {
             let mut pid = PRUDP_PID;
             if let Some(id) = identity {
                 session.identity = Some(id.clone());
-                self.identity_by_ip.insert(client_key.to_string(), id.clone());
-                self.last_identity = Some(id.clone());
+                self.remember_identity(client_key, &id);
                 self.append_udp_log(&format!("login identity={} machine={}", id, machine));
                 pid = self.player_for(&id).pid;
             }
@@ -2243,12 +2328,11 @@ impl AppState {
                 .filter(|s| !s.trim().is_empty())
                 .map(|s| s.to_string())
                 .or_else(|| session.identity.clone())
-                .or_else(|| self.identity_by_ip.get(client_key).cloned())
-                .or_else(|| self.last_identity.clone());
+                .or_else(|| self.identity_by_ip.get(client_key).cloned());
             let mut pid = PRUDP_PID;
             if let Some(id) = identity {
                 session.identity = Some(id.clone());
-                self.identity_by_ip.insert(client_key.to_string(), id.clone());
+                self.remember_identity(client_key, &id);
                 pid = self.player_for(&id).pid;
             }
             let w = RmcWriter::new().u32(0x00010001).u32(pid).str("").u32(0).str(":/address=;port=0").str("");
@@ -2380,8 +2464,7 @@ impl AppState {
                         if let Some(display) = clean_display_name(&display) {
                             let identity = if let Some(token) = embedded {
                                 session.identity = Some(token.clone());
-                                self.identity_by_ip.insert(client_key.to_string(), token.clone());
-                                self.last_identity = Some(token.clone());
+                                self.remember_identity(client_key, &token);
                                 token
                             } else {
                                 self.identity_for(session, client_key, identity_hint)
@@ -2402,7 +2485,7 @@ impl AppState {
                             p.stats = st;
                         }
                         self.save();
-                        self.append_udp_log(&format!("ols saveprofile identity={} raw={}", identity, hex_encode(params)));
+                        self.append_udp_log(&format!("ols saveprofile identity={} raw={}", identity, hex_preview(params, 128)));
                     }
                     let medals = self.competition_medal_counts(&identity, now);
                     let w = RmcWriter::new()
@@ -2923,9 +3006,9 @@ impl AppState {
             return None;
         }
         let rmc: Vec<u8> = if plain[0] != 0 {
-            let mut dec = ZlibDecoder::new(&plain[1..]);
+            let mut dec = ZlibDecoder::new(&plain[1..]).take((MAX_RMC + 1) as u64);
             let mut out = Vec::new();
-            if dec.read_to_end(&mut out).is_err() {
+            if dec.read_to_end(&mut out).is_err() || out.len() > MAX_RMC {
                 return None;
             }
             out
@@ -2955,12 +3038,12 @@ impl AppState {
         let params = if off + 8 <= rmc.len() { &rmc[off + 8..] } else { &rmc[0..0] };
         self.append_udp_log(&format!(
             "rmc proto={} call={} method={} params={}",
-            proto, call_id, method_id, hex_encode(params)
+            proto, call_id, method_id, hex_preview(params, 256)
         ));
         let response = self.dispatch_rmc(proto, call_id, method_id, params, session, client_key, identity_hint);
         self.append_udp_log(&format!(
             "rmc-reply proto={} call={} method={} len={} data={}",
-            proto, call_id, method_id, response.len(), hex_encode(&response)
+            proto, call_id, method_id, response.len(), hex_preview(&response, 512)
         ));
         let mut out_plain = Vec::with_capacity(1 + response.len());
         out_plain.push(0);
@@ -2982,7 +3065,10 @@ impl AppState {
     }
 
     fn udp_packet(&mut self, data: &[u8], ip: &str, port: u16, identity_hint: Option<&str>) -> Vec<Vec<u8>> {
-        self.append_udp_log(&format!("{}:{} {}b {}", ip, port, data.len(), hex_encode(data)));
+        if data.len() > MAX_UDP_BODY || !self.allow_rate(&format!("udp:{}", ip), now_ms(), 200.0, 400.0) {
+            return Vec::new();
+        }
+        self.append_udp_log(&format!("{}:{} {}b {}", ip, port, data.len(), hex_preview(data, 256)));
         let client_key = if ip.is_empty() { "http" } else { ip };
         let mut replies = Vec::new();
         if data.len() >= 4 {
@@ -3021,10 +3107,9 @@ impl AppState {
                 let inherited = identity_hint
                     .filter(|s| !s.trim().is_empty())
                     .map(|s| s.to_string())
-                    .or_else(|| self.identity_by_ip.get(client_key).cloned())
-                    .or_else(|| self.last_identity.clone());
+                    .or_else(|| self.identity_by_ip.get(client_key).cloned());
                 if let Some(id) = &inherited {
-                    self.identity_by_ip.insert(client_key.to_string(), id.clone());
+                    self.remember_identity(client_key, id);
                 }
                 let s = Session {
                     server_sig,
@@ -3057,7 +3142,7 @@ impl AppState {
             }
         }
         for reply in &replies {
-            self.append_udp_log(&format!("-> reply {}b {}", reply.len(), hex_encode(reply)));
+            self.append_udp_log(&format!("-> reply {}b {}", reply.len(), hex_preview(reply, 512)));
         }
         replies
     }
@@ -3090,18 +3175,30 @@ fn parse_request(stream: &mut TcpStream) -> Option<(String, String, HashMap<Stri
     let mut headers = HashMap::new();
     for line in lines {
         if let Some((k, v)) = line.split_once(':') {
+            if headers.len() >= 128 {
+                return None;
+            }
             headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
         }
     }
+    if target.len() > 2048 {
+        return None;
+    }
+    if headers.contains_key("transfer-encoding") {
+        return None;
+    }
     let mut body = buf[head_end + 4..].to_vec();
     if let Some(cl) = headers.get("content-length").and_then(|s| s.parse::<usize>().ok()) {
+        if cl > MAX_REQUEST_BODY {
+            return None;
+        }
         while body.len() < cl {
             let n = stream.read(&mut tmp).ok()?;
             if n == 0 {
                 break;
             }
             body.extend_from_slice(&tmp[..n]);
-            if body.len() > 4 * 1024 * 1024 {
+            if body.len() > MAX_REQUEST_BODY {
                 return None;
             }
         }
@@ -3119,6 +3216,8 @@ fn send_response_type(stream: &mut TcpStream, status: u16, content_type: &str, b
         405 => "Method Not Allowed",
         409 => "Conflict",
         413 => "Payload Too Large",
+        429 => "Too Many Requests",
+        503 => "Service Unavailable",
         401 => "Unauthorized",
         _ => "Internal Server Error",
     };
@@ -3136,6 +3235,16 @@ fn send_response_type(stream: &mut TcpStream, status: u16, content_type: &str, b
 
 fn send_response(stream: &mut TcpStream, status: u16, body: &str) {
     send_response_type(stream, status, "application/json", body);
+}
+
+static ACTIVE_CONNECTIONS: AtomicUsize = AtomicUsize::new(0);
+
+struct ConnectionGuard;
+
+impl Drop for ConnectionGuard {
+    fn drop(&mut self) {
+        ACTIVE_CONNECTIONS.fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 fn split_target(target: &str) -> (String, HashMap<String, String>) {
@@ -3167,6 +3276,7 @@ fn split_target(target: &str) -> (String, HashMap<String, String>) {
 fn handle_connection(mut stream: TcpStream, app: Arc<Mutex<AppState>>, config: Arc<ServerConfig>) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
+    let peer_ip = stream.peer_addr().map(|a| a.ip().to_string()).unwrap_or_else(|_| "unknown".to_string());
     let req = match parse_request(&mut stream) {
         Some(r) => r,
         None => {
@@ -3184,6 +3294,10 @@ fn handle_connection(mut stream: TcpStream, app: Arc<Mutex<AppState>>, config: A
             return;
         }
     };
+    if !state.allow_rate(&format!("http:{}", peer_ip), now_ms(), 50.0, 100.0) {
+        send_response(&mut stream, 429, "{\"error\":\"rate limited\"}");
+        return;
+    }
     if path == "/api/uplay/friends" {
         if method == "POST" && body.len() > 256 {
             send_response_type(&mut stream, 413, "text/plain", "body too large");
@@ -3196,7 +3310,7 @@ fn handle_connection(mut stream: TcpStream, app: Arc<Mutex<AppState>>, config: A
                 return;
             }
         };
-        state.append_request_log(&format!("uplay friends {} identity={}", method, identity));
+        state.append_request_log(&format!("uplay friends {} identity={}", method, short_id(&identity)));
         if method == "GET" {
             let body = state
                 .state
@@ -3226,7 +3340,7 @@ fn handle_connection(mut stream: TcpStream, app: Arc<Mutex<AppState>>, config: A
             state.save();
             state.append_request_log(&format!(
                 "uplay friend request identity={} name={} status={}",
-                identity, name, status
+                short_id(&identity), name, status
             ));
             send_response_type(&mut stream, 200, "text/plain", "OK");
             return;
@@ -3235,25 +3349,37 @@ fn handle_connection(mut stream: TcpStream, app: Arc<Mutex<AppState>>, config: A
         return;
     }
     if path.starts_with("/api/ubistorage/") {
-        let hex_cap = 4096usize;
-        let mut body_hex = hex_encode(&body[..body.len().min(hex_cap)]);
-        if body.len() > hex_cap {
-            body_hex.push_str("...");
+        let key = path.trim_start_matches("/api/ubistorage/").to_string();
+        if !valid_ubistorage_key(&key) {
+            send_response(&mut stream, 400, "{\"error\":\"bad storage key\"}");
+            return;
+        }
+        if method != "GET" {
+            if method != "POST" && method != "PUT" {
+                send_response(&mut stream, 405, "{\"error\":\"method not allowed\"}");
+                return;
+            }
+            if body.len() > MAX_GHOST_BODY {
+                send_response(&mut stream, 413, "{\"error\":\"body too large\"}");
+                return;
+            }
+            if !state.allow_rate(&format!("ghost:{}", peer_ip), now_ms(), 2.0, 10.0) {
+                send_response(&mut stream, 429, "{\"error\":\"rate limited\"}");
+                return;
+            }
         }
         state.append_request_log(&format!(
             "{} {} headers={:?} body_len={} body_hex={}",
-            method, target, headers, body.len(), body_hex
+            method, path, redacted_headers(&headers), body.len(), hex_preview(&body, 256)
         ));
-        if !body.is_empty() {
+        if method != "GET" && !body.is_empty() {
             let dir = state.data_dir.join("ubistorage-bodies");
             let _ = fs::create_dir_all(&dir);
-            let name = format!("{}_{}.bin", now_ms(), path.replace('/', "_"));
-            let _ = fs::write(dir.join(name), &body);
+            let _ = fs::write(dir.join(format!("{}_{}.bin", now_ms(), key)), &body);
             // Keep the best ghost per challenge (and the uploader's per-pid
             // ghost) so a weaker run cannot replace the player's best ghost.
             let gdir = state.data_dir.join("ghosts");
             let _ = fs::create_dir_all(&gdir);
-            let key = path.trim_start_matches("/api/ubistorage/");
             if let Some((ty, cid)) = key.split_once('_') {
                 if ty == "80000001" {
                     if let Ok(cid_num) = u64::from_str_radix(cid, 16) {
@@ -3294,7 +3420,10 @@ fn handle_connection(mut stream: TcpStream, app: Arc<Mutex<AppState>>, config: A
     }
     let is_login = lower_path.ends_with("/ubiaccountservice.svc/rest/loginandget");
     if is_login {
-        state.append_request_log(&format!("{} {} LOGINANDGET body={}", method, path, String::from_utf8_lossy(&body).chars().take(300).collect::<String>()));
+        let user = serde_json::from_slice::<Value>(&body).ok()
+            .and_then(|v| v.get("userName").and_then(|u| u.as_str()).map(|s| short_id(s)))
+            .unwrap_or_default();
+        state.append_request_log(&format!("{} {} LOGINANDGET user={} body_len={}", method, path, user, body.len()));
         let token: Vec<u8> = b"testtoken".to_vec();
         let body_json = serde_json::to_string(&json!({"LogInAndGetResult": {"Token": token}})).unwrap_or_default();
         send_response(&mut stream, 200, &body_json);
@@ -3380,16 +3509,20 @@ fn handle_connection(mut stream: TcpStream, app: Arc<Mutex<AppState>>, config: A
             send_response(&mut stream, 413, "{\"error\":\"body too large\"}");
             return;
         }
-        let token_hint = headers.get("x-player-token").map(|s| s.as_str());
-        let client_ip = headers.get("x-client-ip").map(|s| s.as_str()).unwrap_or("http");
-        let replies = state.udp_packet(&body, client_ip, config.udp_port, token_hint);
+        let token_hint = headers.get("x-player-token").map(|s| s.trim()).filter(|s| valid_player_id(s));
+        let loopback_peer = peer_ip == "127.0.0.1" || peer_ip == "::1";
+        let client_ip = headers.get("x-client-ip")
+            .filter(|s| loopback_peer && s.parse::<IpAddr>().is_ok())
+            .cloned()
+            .unwrap_or_else(|| peer_ip.clone());
+        let replies = state.udp_packet(&body, &client_ip, config.udp_port, token_hint);
         let encoded: Vec<String> = replies.iter().map(|r| base64_encode(r)).collect();
         let body_json = serde_json::to_string(&json!({"replies": encoded})).unwrap_or_default();
         send_response(&mut stream, 200, &body_json);
         return;
     }
     if path == "/api" || path.starts_with("/api/") {
-        state.append_request_log(&format!("{} {}", method, target));
+        state.append_request_log(&format!("{} {}", method, path));
         if method == "POST" && body.len() > MAX_BODY {
             send_response(&mut stream, 413, "{\"error\":\"body too large\"}");
             return;
@@ -3557,9 +3690,16 @@ fn main() {
     for stream in listener.incoming() {
         match stream {
             Ok(stream) => {
+                if ACTIVE_CONNECTIONS.fetch_add(1, Ordering::Relaxed) >= MAX_CONNECTIONS {
+                    ACTIVE_CONNECTIONS.fetch_sub(1, Ordering::Relaxed);
+                    continue;
+                }
                 let app = Arc::clone(&app);
                 let cfg = Arc::clone(&server_config);
-                thread::spawn(move || handle_connection(stream, app, cfg));
+                thread::spawn(move || {
+                    let _guard = ConnectionGuard;
+                    handle_connection(stream, app, cfg);
+                });
             }
             Err(_) => continue,
         }
@@ -4042,4 +4182,33 @@ mod tests {
         assert_eq!(app.rich_profile_bytes(p.pid, now_ms()).len() > 40, true);
         let _ = fs::remove_dir_all(tmp);
     }
+    #[test]
+    fn security_limits_hold() {
+        let tmp = std::env::temp_dir().join(format!("rl-rust-sec-{}", now_ms()));
+        let cfg = normalize_config(&Value::Null).unwrap();
+        let mut app = AppState::load(cfg, String::new(), Some("s3cret".to_string()), tmp.clone()).unwrap();
+        assert!(valid_ubistorage_key("80000001_ca5650c7000003e8"));
+        assert!(!valid_ubistorage_key("../x"));
+        assert!(!valid_ubistorage_key("foo/bar"));
+        assert!(!valid_ubistorage_key(""));
+        let mut burst = 0;
+        for _ in 0..20 {
+            if app.allow_rate("k", 1000, 1.0, 5.0) {
+                burst += 1;
+            }
+        }
+        assert_eq!(burst, 5);
+        assert!(!app.allow_rate("k", 1100, 1.0, 5.0));
+        assert!(app.allow_rate("k", 2100, 1.0, 5.0));
+        let admin = HashMap::from([("x-admin-token".to_string(), "s3cret".to_string())]);
+        let wrong = HashMap::from([("x-admin-token".to_string(), "s3cret2".to_string())]);
+        assert!(app.admin_allowed(&admin));
+        assert!(!app.admin_allowed(&wrong));
+        assert!(!app.admin_allowed(&HashMap::new()));
+        assert_eq!(hex_preview(&[0, 1, 2, 3], 2), "0001...");
+        let h = HashMap::from([("x-player-token".to_string(), "secret".to_string())]);
+        assert_eq!(redacted_headers(&h).get("x-player-token").unwrap(), "<redacted>");
+        let _ = fs::remove_dir_all(tmp);
+    }
+
 }

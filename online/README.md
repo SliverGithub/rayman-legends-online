@@ -66,3 +66,18 @@ node online/check.mjs   # spawns the Rust binary + serve.mjs proxy check
 `WWW_ROOT` overrides the WebWindows location (default
 `../rayman-legends-webwindows/WebWindows`);
 `ONLINE_RUST_BIN` overrides the Rust binary path.
+
+## Security notes
+
+- Defaults bind `127.0.0.1` only; use a private tunnel/Tailscale rather than a
+  public listener. Admin endpoints are disabled unless `--admin-token` is set
+  and require the `x-admin-token` header (compared in constant time).
+- Mutating `/api/*` routes authenticate with `x-player-token` and reject a
+  mismatched `playerId`; admin/player tokens are redacted from request logs.
+- HTTP requests are capped at 128 headers, 2 KB request targets, 1 MB bodies
+  (32 KB API JSON, 1 MB ghost uploads), 128 concurrent connections and
+  per-IP rate limits (50 req/s HTTP, 2/s ghost writes). UDP PRUDP is limited
+  to 200 packets/s per IP with decompressed RMC payloads capped at 256 KB.
+- Ubistorage keys are restricted to hex/underscore names; ghost writes are
+  bounded and rate limited. Player count, friend-list size and identity maps
+  are capped. `udp.log`/`requests.log` rotate at 4 MB.
