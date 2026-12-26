@@ -2,16 +2,7 @@
 
 **Live interactive demo (no game assets required):** https://slivergithub.github.io/rayman-legends-online/
 
-The demo runs the challenge rotation, scoring, medal, leaderboard, history and OLS method list in the browser. It loads `docs/data.json` — a sanitized snapshot of the active challenges and public score boards — and falls back to synthetic data if no snapshot is present. The actual game client requires your own legal copy of Rayman Legends.
-
-Refresh the public demo snapshot from a running local server (free, no public listener):
-
-```bash
-node online/snapshot-demo.mjs http://127.0.0.1:8090 docs/data.json
-git add docs/data.json && git commit -m "Refresh demo snapshot" && git push
-```
-
-Run that from cron or a systemd timer to keep the GitHub Pages demo on actual scores.
+The demo runs the challenge rotation, scoring, medal, leaderboard, history and OLS method list in the browser with synthetic data. The actual game client requires your own legal copy of Rayman Legends.
 
 Self-hosted online/challenges server for Rayman Legends (PC), with native
 Ubisoft protocol support and Windows client tools.
