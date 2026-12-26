@@ -876,67 +876,31 @@ impl AppState {
         Some(self.state.scores.get(challenge_id).cloned().unwrap_or_default())
     }
 
-    /// Temporary demo scores so the in-game challenge wall graph has fake
-    /// players to show until enough real players populate the boards.
-    fn seed_demo_players(&mut self) {
-        let now = now_ms();
-        let demos: [(&str, &str, &str); 6] = [
-            ("demo-seed-1", "RayFan", "PL"),
-            ("demo-seed-2", "Globox", "FR"),
-            ("demo-seed-3", "Barbara", "DE"),
-            ("demo-seed-4", "Murfy", "US"),
-            ("demo-seed-5", "Teensy", "GB"),
-            ("demo-seed-6", "Ly", "JP"),
-        ];
-        for (i, (ident, name, cc)) in demos.iter().enumerate() {
-            self.player_for(ident);
-            if let Some(p) = self.state.players.get_mut(*ident) {
-                p.name = (*name).to_string();
-                p.country = (*cc).to_string();
-                p.stats = PlayerStats {
-                    level: (i + 1) as i32,
-                    currency: [3400, 7100, 9800, 13500, 18900, 24000][i],
-                    costume: 2489104255,
-                    bronze: [5, 9, 14, 21, 30, 42][i],
-                    silver: [12, 28, 44, 65, 91, 120][i],
-                    gold: [18, 41, 63, 92, 130, 175][i],
-                    diamond: [3, 7, 12, 19, 27, 38][i],
-                    run_distance: [95, 180, 260, 360, 500, 640][i],
-                    kills: [42, 88, 140, 205, 310, 420][i],
-                    jumps: [95, 180, 260, 360, 500, 640][i],
-                    deaths: [100, 150, 200, 250, 300, 350][i],
-                };
+    /// Drop the old temporary demo players and their seeded scores, so only
+    /// real players remain and each challenge board is wiped with its period.
+    fn purge_demo_players(&mut self) {
+        const DEMOS: [&str; 6] = ["demo-seed-1", "demo-seed-2", "demo-seed-3", "demo-seed-4", "demo-seed-5", "demo-seed-6"];
+        let mut changed = false;
+        for d in DEMOS {
+            if self.state.players.remove(d).is_some() {
+                changed = true;
             }
         }
-        let distances = [1280i64, 1120, 985, 740, 520, 380];
-        let times_ms = [28500i64, 35200, 43100, 52800, 61500, 75900];
-        let lums = [950i64, 820, 650, 500, 350, 200];
-        for c in active_challenges(now, &self.cfg, &self.seed) {
-            let scores = self.state.scores.entry(c.id.clone()).or_default();
-            for (i, (ident, name, _)) in demos.iter().enumerate() {
-                let (time_ms, distance, lums_v) = match c.metric.as_str() {
-                    "time" => (times_ms[i], 0, 0),
-                    "lums" => (0, 0, lums[i]),
-                    _ => (0, distances[i], 0),
-                };
-                scores.insert(
-                    (*ident).to_string(),
-                    Entry {
-                        player_id: (*ident).to_string(),
-                        name: (*name).to_string(),
-                        time_ms,
-                        distance,
-                        lums: lums_v,
-                        deaths: 0,
-                        restarts: 0,
-                        completed: true,
-                        submitted_at: now - (6 - i as i64) * 1000,
-                        attempts: 3,
-                    },
-                );
+        for scores in self.state.scores.values_mut() {
+            for d in DEMOS {
+                if scores.remove(d).is_some() {
+                    changed = true;
+                }
             }
         }
-        self.save();
+        let before = self.state.scores.len();
+        self.state.scores.retain(|_, scores| !scores.is_empty());
+        if self.state.scores.len() != before {
+            changed = true;
+        }
+        if changed {
+            self.save();
+        }
     }
 
     fn leaderboard_entry_value(&self, entry: &Entry, rank: usize) -> Value {
@@ -3129,7 +3093,7 @@ fn main() {
             std::process::exit(1);
         }
     };
-    loaded_app.seed_demo_players();
+    loaded_app.purge_demo_players();
     let app = Arc::new(Mutex::new(loaded_app));
     let server_config = Arc::new(ServerConfig { public_host: opts.public_host.clone(), udp_port: opts.udp_port });
     let udp_socket = match UdpSocket::bind((opts.udp_host.as_str(), opts.udp_port)) {
