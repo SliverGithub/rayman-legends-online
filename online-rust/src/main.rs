@@ -2409,25 +2409,45 @@ impl AppState {
                     return rmc_response(proto, call_id, method_id, &w.out());
                 }
                 15 => {
-                    let day = 86_400_000i64;
-                    let entries: [(u32, &str, u32, u32, u32); 5] = [
-                        (0x10000001, "Daily Challenge", 0, 1, 1000),
-                        (0x10000002, "Daily Challenge", 6, 110, 1000),
-                        (0x10000003, "Daily Challenge (Expert)", 14, 674, 1000),
-                        (0x10000004, "Weekly Challenge", 12, 12, 1000),
-                        (0x10000005, "Weekly Challenge (Expert)", 18, 45, 1000),
-                    ];
-                    let mut w = RmcWriter::new().u32(entries.len() as u32);
-                    for (i, (id, title, level_id, rank, max_rank)) in entries.iter().enumerate() {
-                        let (world, mode) = ols_world_mode(*level_id);
-                        let end = now - (i as i64) * day;
-                        let begin = end - day;
-                        w = w.u32(*id).str(title);
-                        w = Self::qdatetime(w, begin);
-                        w = Self::qdatetime(w, end);
-                        w = w.u32(world).u32(mode).u32(*rank).u32(*max_rank);
+                    let identity = self.identity_for(session, client_key, identity_hint);
+                    let mut past: Vec<Challenge> = self
+                        .state
+                        .challenges
+                        .values()
+                        .filter(|c| c.end_at <= now)
+                        .cloned()
+                        .collect();
+                    past.sort_by(|a, b| b.end_at.cmp(&a.end_at).then(b.start_at.cmp(&a.start_at)));
+                    let mut entries = Vec::new();
+                    for c in past {
+                        let ranked = rank_entries(&c, self.ranked_map(&c.id).as_ref());
+                        let Some((idx, _)) = ranked.iter().find(|(_, e)| e.player_id == identity) else { continue };
+                        let max_rank = ranked.len() as u32;
+                        let level_id = ols_level_id_for_challenge(&c);
+                        let (world, mode) = ols_world_mode(level_id);
+                        entries.push((
+                            ols_challenge_numeric_id(&c),
+                            c.title.clone(),
+                            c.start_at,
+                            c.end_at,
+                            world,
+                            mode,
+                            *idx as u32 + 1,
+                            max_rank,
+                        ));
                     }
-                    w = w.u32(entries.len() as u32);
+                    let begin = u32_le(params, 0) as usize;
+                    let amount = u32_le(params, 4) as usize;
+                    let total = entries.len();
+                    let slice = if amount == 0 { &entries[begin.min(total)..] } else { &entries[begin.min(total)..(begin + amount).min(total)] };
+                    let mut w = RmcWriter::new().u32(slice.len() as u32);
+                    for (id, title, start_at, end_at, world, mode, rank, max_rank) in slice {
+                        w = w.u32(*id).str(title);
+                        w = Self::qdatetime(w, *start_at);
+                        w = Self::qdatetime(w, *end_at);
+                        w = w.u32(*world).u32(*mode).u32(*rank).u32(*max_rank);
+                    }
+                    w = w.u32(total as u32);
                     return rmc_response(proto, call_id, method_id, &w.out());
                 }
                 16 => {
