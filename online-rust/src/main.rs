@@ -2422,7 +2422,11 @@ impl AppState {
                     for c in past {
                         let ranked = rank_entries(&c, self.ranked_map(&c.id).as_ref());
                         let Some((idx, _)) = ranked.iter().find(|(_, e)| e.player_id == identity) else { continue };
-                        let max_rank = ranked.len() as u32;
+                        // The game derives the history cup from rank percentiles
+                        // (top 1% diamond, 10% gold, ...). With only a handful of
+                        // demo players, rank 1/7 is 14% and drops to gold, so keep
+                        // a minimum population until real players exceed it.
+                        let max_rank = (ranked.len() as u32).max(1000);
                         let level_id = ols_level_id_for_challenge(&c);
                         let (world, mode) = ols_world_mode(level_id);
                         entries.push((
