@@ -24,6 +24,8 @@
 #define IDC_RELOAD 102
 #define IDC_ADD 103
 #define IDC_REMOVE 104
+#define IDC_ACCEPT 105
+#define IDC_REJECT 106
 #define IDC_NAME 201
 #define IDC_COUNTRY 202
 #define IDC_SERVER 203
@@ -31,16 +33,19 @@
 #define IDC_FRIENDS 205
 #define IDC_STATUS 206
 #define IDC_PLAYER 207
+#define IDC_REQUESTS 208
 #define WM_RELOAD (WM_APP + 1)
 
 static HINSTANCE g_inst;
 static HWND g_editName, g_editCountry, g_editServer, g_editFriend, g_editPlayer;
-static HWND g_listFriends, g_status;
+static HWND g_listFriends, g_listRequests, g_status;
 static char g_dir[MAX_PATH * 2];
 static char g_token[33];
 static char g_player_id[9];
 static char g_friends[MAX_FRIENDS][FRIEND_LEN];
 static int g_friend_count;
+static char g_requests[MAX_FRIENDS][FRIEND_LEN];
+static int g_request_count;
 
 /* ---- small helpers ----------------------------------------------------- */
 static void trim(char *s) {
@@ -440,11 +445,32 @@ static void set_friends(char items[][FRIEND_LEN], int n) {
   }
 }
 
+static void set_requests(char items[][FRIEND_LEN], int n) {
+  if (n < 0) n = 0;
+  if (n > MAX_FRIENDS) n = MAX_FRIENDS;
+  g_request_count = n;
+  for (int i = 0; i < n; i++) snprintf(g_requests[i], FRIEND_LEN, "%s", items[i]);
+  SendMessageW(g_listRequests, LB_RESETCONTENT, 0, 0);
+  for (int i = 0; i < n; i++) {
+    wchar_t w[FRIEND_LEN * 2];
+    if (to_wide(g_requests[i], w, FRIEND_LEN * 2))
+      SendMessageW(g_listRequests, LB_ADDSTRING, 0, (LPARAM)w);
+  }
+}
+
 static int try_apply_friends_json(const char *json) {
   char items[MAX_FRIENDS][FRIEND_LEN];
   int n = json_extract_string_array(json, "friends", items, MAX_FRIENDS);
   if (n < 0) return 0;
   set_friends(items, n);
+  return 1;
+}
+
+static int try_apply_requests_json(const char *json) {
+  char items[MAX_FRIENDS][FRIEND_LEN];
+  int n = json_extract_string_array(json, "requests", items, MAX_FRIENDS);
+  if (n < 0) return 0;
+  set_requests(items, n);
   return 1;
 }
 
@@ -467,7 +493,10 @@ static int apply_profile_json(const char *json, int updateName, int updateCountr
       got = 1;
     }
   }
-  if (updateFriends && try_apply_friends_json(json)) got = 1;
+  if (updateFriends) {
+    if (try_apply_friends_json(json)) got = 1;
+    if (try_apply_requests_json(json)) got = 1;
+  }
   return got;
 }
 
@@ -478,6 +507,7 @@ static void refresh_friends(const char *base) {
   if (http_request("GET", base, path, NULL, resp, sizeof(resp), &st) &&
       st >= 200 && st < 300) {
     try_apply_friends_json(resp);
+    try_apply_requests_json(resp);
   }
 }
 
@@ -512,9 +542,9 @@ static void do_reload(void) {
     return;
   }
   apply_profile_json(resp, !haveLocalName, 1, 1);
-  char msg[128];
-  snprintf(msg, sizeof(msg), "Profile loaded (%d friend%s).", g_friend_count,
-           g_friend_count == 1 ? "" : "s");
+  char msg[160];
+  snprintf(msg, sizeof(msg), "Profile loaded (%d friend%s, %d request%s).", g_friend_count,
+           g_friend_count == 1 ? "" : "s", g_request_count, g_request_count == 1 ? "" : "s");
   set_status(msg);
 }
 
@@ -606,31 +636,46 @@ static void do_friend_action(const char *action) {
     fid[0] = 0;
     WideCharToMultiByte(CP_UTF8, 0, w, -1, fid, sizeof(fid), NULL, NULL);
     fid[sizeof(fid) - 1] = 0;
+  } else if (!strcmp(action, "accept") || !strcmp(action, "reject")) {
+    int sel = (int)SendMessageW(g_listRequests, LB_GETCURSEL, 0, 0);
+    if (sel == LB_ERR) {
+      set_status("Select a pending request first.");
+      return;
+    }
+    wchar_t w[FRIEND_LEN * 2];
+    SendMessageW(g_listRequests, LB_GETTEXT, (WPARAM)sel, (LPARAM)w);
+    fid[0] = 0;
+    WideCharToMultiByte(CP_UTF8, 0, w, -1, fid, sizeof(fid), NULL, NULL);
+    fid[sizeof(fid) - 1] = 0;
   } else {
     get_utf8(g_editFriend, fid, sizeof(fid));
     trim(fid);
     if (!valid_friend_id(fid)) {
-      set_status("Friend ID must be 1-64 printable non-space ASCII characters.");
+      set_status("Friend must be a player name or ID (1-64 printable characters).");
       return;
     }
   }
 
-  char esc[256], body[512], resp[8192];
+  char esc[256], body[1024], resp[8192];
   int st = 0;
   json_escape(fid, esc, sizeof(esc));
   snprintf(body, sizeof(body),
-           "{\"playerId\":\"%s\",\"action\":\"%s\",\"friendId\":\"%s\"}",
-           g_player_id, action, esc);
+           "{\"playerId\":\"%s\",\"action\":\"%s\",\"friendId\":\"%s\",\"friendName\":\"%s\"}",
+           g_player_id, !strcmp(action, "add") ? "request" : action, esc, esc);
   set_status("Updating friend list...");
   if (!http_request("POST", base, "/api/friends", body, resp, sizeof(resp), &st) ||
       st < 200 || st >= 300) {
-    show_http_error(!strcmp(action, "add") ? "Add friend" : "Remove friend", st, resp);
+    show_http_error(!strcmp(action, "add") ? "Add friend" : !strcmp(action, "remove") ? "Remove friend" : "Friend request", st, resp);
     return;
   }
-  if (!try_apply_friends_json(resp)) refresh_friends(base);
+  if (!try_apply_friends_json(resp) || !try_apply_requests_json(resp)) refresh_friends(base);
   if (!strcmp(action, "add")) {
     set_utf8(g_editFriend, "");
-    set_status("Friend added.");
+    set_status("Friend request sent; they can accept or reject it.");
+  } else if (!strcmp(action, "accept")) {
+    set_status("Friend request accepted.");
+  } else if (!strcmp(action, "reject")) {
+    set_status("Friend request rejected.");
   } else {
     set_status("Friend removed.");
   }
@@ -665,18 +710,24 @@ static void create_controls(HWND hwnd) {
 
   mk(hwnd, L"STATIC", L"Friends:", SS_LEFT, 15, 112, 120, 20, 0);
   g_listFriends = mk(hwnd, L"LISTBOX", L"", LBS_NOTIFY | WS_VSCROLL | WS_BORDER,
-                     15, 134, 550, 170, IDC_FRIENDS);
+                     15, 134, 550, 110, IDC_FRIENDS);
 
-  mk(hwnd, L"STATIC", L"Friend ID:", SS_LEFT, 15, 318, 85, 20, 0);
-  g_editFriend = mk(hwnd, L"EDIT", L"", WS_BORDER | ES_AUTOHSCROLL, 105, 314, 250, 24, IDC_FRIEND);
+  mk(hwnd, L"STATIC", L"Pending requests:", SS_LEFT, 15, 252, 160, 20, 0);
+  g_listRequests = mk(hwnd, L"LISTBOX", L"", LBS_NOTIFY | WS_VSCROLL | WS_BORDER,
+                      15, 274, 550, 90, IDC_REQUESTS);
+  mk(hwnd, L"BUTTON", L"Accept", BS_PUSHBUTTON, 15, 368, 90, 26, IDC_ACCEPT);
+  mk(hwnd, L"BUTTON", L"Reject", BS_PUSHBUTTON, 115, 368, 90, 26, IDC_REJECT);
+
+  mk(hwnd, L"STATIC", L"Add player:", SS_LEFT, 15, 410, 85, 20, 0);
+  g_editFriend = mk(hwnd, L"EDIT", L"", WS_BORDER | ES_AUTOHSCROLL, 105, 406, 250, 24, IDC_FRIEND);
   SendMessageW(g_editFriend, EM_SETLIMITTEXT, 64, 0);
-  mk(hwnd, L"BUTTON", L"Add", BS_PUSHBUTTON, 365, 312, 90, 26, IDC_ADD);
-  mk(hwnd, L"BUTTON", L"Remove", BS_PUSHBUTTON, 465, 312, 100, 26, IDC_REMOVE);
+  mk(hwnd, L"BUTTON", L"Request", BS_PUSHBUTTON, 365, 404, 90, 26, IDC_ADD);
+  mk(hwnd, L"BUTTON", L"Remove", BS_PUSHBUTTON, 465, 404, 100, 26, IDC_REMOVE);
 
-  mk(hwnd, L"BUTTON", L"Save && Sync", BS_PUSHBUTTON, 15, 352, 130, 30, IDC_SAVE);
-  mk(hwnd, L"BUTTON", L"Reload", BS_PUSHBUTTON, 155, 352, 90, 30, IDC_RELOAD);
+  mk(hwnd, L"BUTTON", L"Save && Sync", BS_PUSHBUTTON, 15, 444, 130, 30, IDC_SAVE);
+  mk(hwnd, L"BUTTON", L"Reload", BS_PUSHBUTTON, 155, 444, 90, 30, IDC_RELOAD);
 
-  g_status = mk(hwnd, L"STATIC", L"Starting...", SS_LEFT, 15, 392, 550, 44, IDC_STATUS);
+  g_status = mk(hwnd, L"STATIC", L"Starting...", SS_LEFT, 15, 486, 550, 48, IDC_STATUS);
 }
 
 static void uppercase_country(void) {
@@ -726,6 +777,12 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case IDC_REMOVE:
           if (HIWORD(wp) == BN_CLICKED) do_friend_action("remove");
           break;
+        case IDC_ACCEPT:
+          if (HIWORD(wp) == BN_CLICKED) do_friend_action("accept");
+          break;
+        case IDC_REJECT:
+          if (HIWORD(wp) == BN_CLICKED) do_friend_action("reject");
+          break;
         case IDC_COUNTRY:
           if (HIWORD(wp) == EN_CHANGE) uppercase_country();
           break;
@@ -752,7 +809,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR cmd, int show) {
   if (!RegisterClassW(&wc)) return 1;
 
   DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
-  RECT rc = {0, 0, 580, 446};
+  RECT rc = {0, 0, 580, 545};
   AdjustWindowRectEx(&rc, style, FALSE, 0);
   HWND hwnd = CreateWindowExW(0, wc.lpszClassName,
                               L"Rayman Legends Online Manager", style,

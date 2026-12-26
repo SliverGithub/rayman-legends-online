@@ -21,9 +21,10 @@ server:
   `WSAConnect` / `sendto` / `WSASendTo` / `WinHttpConnect` so `*.ubi.com` and
   `*.ubisoft.com` go to the configured server (HTTP 80 -> configured HTTP port,
   PRUDP UDP 21030 unchanged);
-- in-game Add Friend / My Friends call the configured server directly over
-  HTTP (`GET/POST http://<server>/api/uplay/friends` with `X-Player-Token`), so
-  no friend-list files are needed.
+- in-game Add Friend sends a friend request through the configured server over
+  HTTP (`GET/POST http://<server>/api/uplay/friends` with `X-Player-Token`);
+  the target can accept or reject it from the Windows manager, browser panel,
+  or `/api/friends`, and accepted friends appear in My Friends.
 
 ## Build
 

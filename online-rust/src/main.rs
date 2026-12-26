@@ -500,6 +500,8 @@ struct Player {
     #[serde(default)]
     friends: Vec<String>,
     #[serde(default)]
+    friend_requests: Vec<String>,
+    #[serde(default)]
     stats: PlayerStats,
 }
 
@@ -711,6 +713,7 @@ impl AppState {
             name: "Player".to_string(),
             country: "PL".to_string(),
             friends: Vec::new(),
+            friend_requests: Vec::new(),
             stats: PlayerStats::default(),
         };
         self.state.players.insert(identity.to_string(), p.clone());
@@ -730,6 +733,91 @@ impl AppState {
             .collect()
     }
 
+    fn friend_requests_json(&self, player: &Player) -> Vec<Value> {
+        player
+            .friend_requests
+            .iter()
+            .map(|id| {
+                let name = self.state.players.get(id).map(|p| p.name.clone()).unwrap_or_else(|| id.clone());
+                json!({"playerId": id, "name": name})
+            })
+            .collect()
+    }
+
+    fn friend_request_names_for(&self, player: &Player) -> Vec<String> {
+        player
+            .friend_requests
+            .iter()
+            .map(|fid| self.state.players.get(fid).map(|p| p.name.clone()).unwrap_or_else(|| fid.clone()))
+            .collect()
+    }
+
+    fn resolve_player_target(&self, friend_id: &str, friend_name: &str) -> Option<String> {
+        let fid = friend_id.trim();
+        if !fid.is_empty() && self.state.players.contains_key(fid) {
+            return Some(fid.to_string());
+        }
+        let name = if !friend_name.trim().is_empty() { friend_name.trim() } else { fid };
+        if name.is_empty() {
+            return None;
+        }
+        self.state
+            .players
+            .iter()
+            .filter(|(_, p)| p.name == name)
+            .max_by_key(|(_, p)| p.pid)
+            .map(|(id, _)| id.clone())
+    }
+
+    fn add_friend_mutual(&mut self, a: &str, b: &str) {
+        if let Some(pa) = self.state.players.get_mut(a) {
+            if !pa.friends.iter().any(|f| f == b) {
+                pa.friends.push(b.to_string());
+            }
+        }
+        if let Some(pb) = self.state.players.get_mut(b) {
+            if !pb.friends.iter().any(|f| f == a) {
+                pb.friends.push(a.to_string());
+            }
+        }
+    }
+
+    fn request_friend(&mut self, from: &str, to: &str) -> &'static str {
+        if let Some(p) = self.state.players.get(from) {
+            if p.friends.iter().any(|f| f == to) {
+                return "already_friends";
+            }
+        }
+        let reciprocal = self
+            .state
+            .players
+            .get(from)
+            .map(|p| p.friend_requests.iter().any(|f| f == to))
+            .unwrap_or(false);
+        if reciprocal {
+            if let Some(p) = self.state.players.get_mut(from) {
+                p.friend_requests.retain(|f| f != to);
+            }
+            if let Some(p) = self.state.players.get_mut(to) {
+                p.friend_requests.retain(|f| f != from);
+            }
+            self.add_friend_mutual(from, to);
+            return "accepted";
+        }
+        let already = self
+            .state
+            .players
+            .get(to)
+            .map(|p| p.friend_requests.iter().any(|f| f == from))
+            .unwrap_or(false);
+        if !already {
+            if let Some(p) = self.state.players.get_mut(to) {
+                p.friend_requests.push(from.to_string());
+            }
+        }
+        "request_sent"
+    }
+
     fn rich_profile_bytes(&self, pid: u32, now: i64) -> Vec<u8> {
         let (identity, player) = match self.state.players.iter().find(|(_, p)| p.pid == pid) {
             Some((k, p)) => (Some(k.clone()), p.clone()),
@@ -741,6 +829,7 @@ impl AppState {
                     name: "Player".to_string(),
                     country: "PL".to_string(),
                     friends: Vec::new(),
+                    friend_requests: Vec::new(),
                     stats: PlayerStats::default(),
                 },
             ),
@@ -1154,6 +1243,8 @@ impl AppState {
                     "countryId": country_id(&country),
                     "friends": player.friends,
                     "friendNames": self.friend_names_for(&player),
+                    "requests": self.friend_requests_json(&player),
+                    "requestNames": self.friend_request_names_for(&player),
                     "created": false,
                 }));
             }
@@ -1175,6 +1266,8 @@ impl AppState {
                 "countryId": country_id(&country),
                 "friends": player.friends,
                 "friendNames": self.friend_names_for(&player),
+                "requests": self.friend_requests_json(&player),
+                "requestNames": self.friend_request_names_for(&player),
                 "created": true,
             }));
         }
@@ -1197,6 +1290,8 @@ impl AppState {
                 "countryId": country_id(&country),
                 "friends": player.friends,
                 "friendNames": self.friend_names_for(player),
+                "requests": self.friend_requests_json(player),
+                "requestNames": self.friend_request_names_for(player),
                 "stats": player.stats,
             }));
         }
@@ -1245,7 +1340,7 @@ impl AppState {
                 None => return (400, json!({"error": "bad body"})),
             };
             let claimed = obj.get("playerId").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
-            let mut friend_id = obj.get("friendId").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+            let friend_id = obj.get("friendId").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
             let friend_name = obj.get("friendName").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
             if !valid_player_id(&claimed) {
                 return (400, json!({"error": "bad playerId"}));
@@ -1254,42 +1349,90 @@ impl AppState {
                 Ok(id) => id,
                 Err(e) => return e,
             };
-            if friend_id.is_empty() && !friend_name.is_empty() {
-                if let Some((fid, _)) = self
-                    .state
-                    .players
-                    .iter()
-                    .filter(|(id, p)| id.as_str() != player_id.as_str() && p.name == friend_name)
-                    .max_by_key(|(_, p)| p.pid)
-                {
-                    friend_id = fid.clone();
-                }
-            }
-            if !valid_player_id(&friend_id) {
-                return (400, json!({"error": "bad playerId"}));
-            }
-            if player_id == friend_id {
-                return (400, json!({"error": "cannot friend self"}));
-            }
             let action = obj.get("action").and_then(|v| v.as_str()).unwrap_or("");
-            if action != "add" && action != "remove" {
+            if !matches!(action, "add" | "request" | "accept" | "reject" | "remove" | "cancel") {
                 return (400, json!({"error": "bad action"}));
             }
             self.player_for(&player_id);
-            let friends = {
-                let p = self.state.players.get_mut(&player_id).unwrap();
-                if action == "add" {
-                    if !p.friends.iter().any(|f| f == &friend_id) {
-                        p.friends.push(friend_id.clone());
-                    }
-                } else {
-                    p.friends.retain(|f| f != &friend_id);
-                }
-                p.friends.clone()
+            let Some(target_id) = self.resolve_player_target(&friend_id, &friend_name) else {
+                return (404, json!({"error": "unknown player"}));
             };
+            if !valid_player_id(&target_id) {
+                return (400, json!({"error": "bad playerId"}));
+            }
+            if player_id == target_id {
+                return (400, json!({"error": "cannot friend self"}));
+            }
+            let mut status = "ok";
+            match action {
+                "add" | "request" => {
+                    status = self.request_friend(&player_id, &target_id);
+                }
+                "accept" => {
+                    let pending = self
+                        .state
+                        .players
+                        .get(&player_id)
+                        .map(|p| p.friend_requests.iter().any(|f| f == &target_id))
+                        .unwrap_or(false);
+                    if !pending {
+                        return (400, json!({"error": "no pending request"}));
+                    }
+                    if let Some(p) = self.state.players.get_mut(&player_id) {
+                        p.friend_requests.retain(|f| f != &target_id);
+                    }
+                    if let Some(p) = self.state.players.get_mut(&target_id) {
+                        p.friend_requests.retain(|f| f != &player_id);
+                    }
+                    self.add_friend_mutual(&player_id, &target_id);
+                    status = "accepted";
+                }
+                "reject" => {
+                    let pending = self
+                        .state
+                        .players
+                        .get(&player_id)
+                        .map(|p| p.friend_requests.iter().any(|f| f == &target_id))
+                        .unwrap_or(false);
+                    if !pending {
+                        return (400, json!({"error": "no pending request"}));
+                    }
+                    if let Some(p) = self.state.players.get_mut(&player_id) {
+                        p.friend_requests.retain(|f| f != &target_id);
+                    }
+                    status = "rejected";
+                }
+                "cancel" => {
+                    if let Some(p) = self.state.players.get_mut(&target_id) {
+                        p.friend_requests.retain(|f| f != &player_id);
+                    }
+                    status = "cancelled";
+                }
+                "remove" => {
+                    if let Some(p) = self.state.players.get_mut(&player_id) {
+                        p.friends.retain(|f| f != &target_id);
+                        p.friend_requests.retain(|f| f != &target_id);
+                    }
+                    if let Some(p) = self.state.players.get_mut(&target_id) {
+                        p.friends.retain(|f| f != &player_id);
+                        p.friend_requests.retain(|f| f != &player_id);
+                    }
+                    status = "removed";
+                }
+                _ => {}
+            }
             self.save();
-            let names = self.state.players.get(&player_id).map(|p| self.friend_names_for(p)).unwrap_or_default();
-            return (200, json!({"playerId": player_id, "friendId": friend_id, "friends": friends, "friendNames": names}));
+            let player = self.state.players.get(&player_id).cloned().unwrap_or_else(|| self.player_for(&player_id));
+            return (200, json!({
+                "playerId": player_id,
+                "friendId": target_id,
+                "action": action,
+                "status": status,
+                "friends": player.friends,
+                "friendNames": self.friend_names_for(&player),
+                "requests": self.friend_requests_json(&player),
+                "requestNames": self.friend_request_names_for(&player),
+            }));
         }
         if path == "/api/challenges" && method == "GET" {
             let now = now_ms();
@@ -3063,24 +3206,20 @@ fn handle_connection(mut stream: TcpStream, app: Arc<Mutex<AppState>>, config: A
                 return;
             };
             state.player_for(&identity);
-            let Some((fid, _)) = state
-                .state
-                .players
-                .iter()
-                .filter(|(id, p)| id.as_str() != identity.as_str() && p.name == name)
-                .max_by_key(|(_, p)| p.pid)
-                .map(|(id, p)| (id.clone(), p.pid))
-            else {
+            let Some(fid) = state.resolve_player_target("", &name) else {
                 send_response_type(&mut stream, 404, "text/plain", "unknown player");
                 return;
             };
-            if let Some(p) = state.state.players.get_mut(&identity) {
-                if !p.friends.iter().any(|f| f == &fid) {
-                    p.friends.push(fid);
-                }
+            if fid == identity {
+                send_response_type(&mut stream, 400, "text/plain", "cannot friend self");
+                return;
             }
+            let status = state.request_friend(&identity, &fid);
             state.save();
-            state.append_request_log(&format!("uplay friend add identity={} name={}", identity, name));
+            state.append_request_log(&format!(
+                "uplay friend request identity={} name={} status={}",
+                identity, name, status
+            ));
             send_response_type(&mut stream, 200, "text/plain", "OK");
             return;
         }
@@ -3616,8 +3755,25 @@ mod tests {
         assert_eq!(app.api("POST", "/api/friends", &empty_query, &auth("alice"), &bytes).0, 403);
         let (status, value) = friends(&mut app, json!({"playerId": "alice", "action": "add", "friendId": "bob"}));
         assert_eq!(status, 200);
-        assert_eq!(value["friends"], json!(["bob"]));
+        assert_eq!(value["status"], "request_sent");
+        assert_eq!(value["friends"], json!([]));
+        let bob_q = HashMap::from([("playerId".to_string(), "bob".to_string())]);
+        let (_, bob_profile) = app.api("GET", "/api/profile", &bob_q, &headers, &[]);
+        assert_eq!(bob_profile["requests"], json!([{"playerId": "alice", "name": "Alice"}]));
+        // Rejecting a request leaves both sides un-friended.
+        let (_, value) = friends(&mut app, json!({"playerId": "carol", "action": "add", "friendId": "alice"}));
+        assert_eq!(value["status"], "request_sent");
+        let (_, value) = friends(&mut app, json!({"playerId": "alice", "action": "reject", "friendId": "carol"}));
+        assert_eq!(value["status"], "rejected");
+        assert_eq!(value["friends"], json!([]));
+        assert_eq!(friends(&mut app, json!({"playerId": "alice", "action": "accept", "friendId": "carol"})).0, 400);
+        // Accepting Bob's request makes the friendship mutual.
+        let (status, value) = friends(&mut app, json!({"playerId": "bob", "action": "accept", "friendId": "alice"}));
+        assert_eq!(status, 200);
+        assert_eq!(value["status"], "accepted");
+        assert_eq!(value["friends"], json!(["alice"]));
         let (_, value) = friends(&mut app, json!({"playerId": "alice", "action": "add", "friendId": "bob"}));
+        assert_eq!(value["status"], "already_friends");
         assert_eq!(value["friends"], json!(["bob"]));
         assert_eq!(friends(&mut app, json!({"playerId": "alice", "action": "add", "friendId": "alice"})).0, 400);
         assert_eq!(friends(&mut app, json!({"playerId": "alice", "action": "nope", "friendId": "carol"})).0, 400);
@@ -3718,7 +3874,11 @@ mod tests {
         let (status, value) = post(&mut app, "/api/friends", json!({"playerId": "alice", "action": "add", "friendName": "Bob"}));
         assert_eq!(status, 200);
         assert_eq!(value["friendId"], "bob");
-        assert_eq!(value["friendNames"], json!(["Bob"]));
+        assert_eq!(value["status"], "request_sent");
+        assert_eq!(value["friendNames"], json!([]));
+        let (status, value) = post(&mut app, "/api/friends", json!({"playerId": "bob", "action": "accept", "friendId": "alice"}));
+        assert_eq!(status, 200);
+        assert_eq!(value["status"], "accepted");
         let (_, profile) = app.api("GET", "/api/profile", &q, &headers, &[]);
         assert_eq!(profile["friendNames"], json!(["Bob"]));
         let _ = fs::remove_dir_all(tmp);

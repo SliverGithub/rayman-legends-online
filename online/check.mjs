@@ -84,6 +84,19 @@ try {
   assert(claimConflict.status === 409, 'fresh claim conflict');
   let claim2 = await post(api, '/api/claim', { playerId: 'browser-uuid-2', fresh: true, name: 'Alice' });
   assert(claim2.status === 200 && claim2.body.pid !== claim.body.pid, 'same name gets distinct pid');
+  // Friend requests: reject, then request + accept via the outside-game API.
+  let fr = await post(api, '/api/friends', { playerId: 'browser-uuid-1', action: 'request', friendId: 'browser-uuid-2' });
+  assert(fr.status === 200 && fr.body.status === 'request_sent', 'friend request sent');
+  let prof2 = await api('/api/profile?playerId=browser-uuid-2');
+  assert(prof2.body.requests.some((r) => r.playerId === 'browser-uuid-1'), 'incoming friend request');
+  let rej = await post(api, '/api/friends', { playerId: 'browser-uuid-2', action: 'reject', friendId: 'browser-uuid-1' });
+  assert(rej.status === 200 && rej.body.status === 'rejected' && rej.body.friends.length === 0, 'reject friend request');
+  fr = await post(api, '/api/friends', { playerId: 'browser-uuid-1', action: 'request', friendName: 'Alice' });
+  assert(fr.status === 200 && fr.body.status === 'request_sent', 'request by name');
+  let acc = await post(api, '/api/friends', { playerId: 'browser-uuid-2', action: 'accept', friendId: 'browser-uuid-1' });
+  assert(acc.status === 200 && acc.body.status === 'accepted' && acc.body.friends.includes('browser-uuid-1'), 'accept friend request');
+  let prof1 = await api('/api/profile?playerId=browser-uuid-1');
+  assert(prof1.body.friends.includes('browser-uuid-2'), 'friendship is mutual');
 
   const ch = await api('/api/challenges');
   assert(ch.status === 200 && ch.body.challenges.length === 4, 'challenges');

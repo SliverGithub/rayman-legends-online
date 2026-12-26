@@ -26,8 +26,10 @@ Start the online server, then run `RaymanLegendsManager.exe`.
 - **Username**: display name saved to `name.txt` and sent to the server.
 - **Country**: 2 letters, auto-uppercased.
 - **Server URL**: default `http://127.0.0.1:8090`, editable.
-- **Friends**: list from the server profile; enter a friend ID and click **Add**,
-  or select an entry and click **Remove**.
+- **Friends**: list from the server profile; enter a player name or ID and
+  click **Request** to send a friend request. Incoming requests appear under
+  **Pending requests** with **Accept** and **Reject** buttons. Select a friend
+  and click **Remove** to unfriend.
 - **Save & Sync**: writes `name.txt` and POSTs `/api/claim` with
   `{"playerId":"...","fresh":false,"name":"...","country":"XX"}`.
 - **Reload**: re-reads `name.txt` and GETs
