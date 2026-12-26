@@ -79,6 +79,7 @@
   <div class="notice">
     <strong>Legal demo:</strong> this page runs entirely in your browser and contains no Rayman Legends assets, executables, DLLs, or saves.
     It demonstrates the online challenge service logic (rotation, scoring, medal thresholds, leaderboards, history).
+    <span id="dataSource">Synthetic demo data.</span>
     Playing the real game requires your own legal copy. Source: <a href="https://github.com/SliverGithub/rayman-legends-online">rayman-legends-online</a>
     and <a href="https://github.com/SliverGithub/rayman-legends-webwindows">rayman-legends-webwindows</a>.
   </div>
@@ -182,6 +183,7 @@
     return { key: `${year}-W${String(week).padStart(2, '0')}`, start, end: start + WEEK, serial: Math.floor(start / WEEK) };
   }
   function activeChallenges(now) {
+    if (snapshot && Array.isArray(snapshot.challenges) && snapshot.challenges.length) return snapshot.challenges;
     return MODES.map((m) => {
       const p = periodInfo(now, m.frequency);
       const id = `${p.key}-${m.frequency}-${m.expert ? 'expert' : 'normal'}`;
@@ -235,6 +237,20 @@
   }
 
   function boardFor(challenge) {
+    if (snapshot && snapshot.boards && Object.prototype.hasOwnProperty.call(snapshot.boards, challenge.id)) {
+      const local = (store.boards[challenge.id] || []).filter((e) => e.playerId === 'me');
+      const actual = (snapshot.boards[challenge.id] || []).map((e, i) => ({
+        playerId: `snap-${i}`,
+        name: e.name,
+        country: e.country || '',
+        value: Number(e.value) || 0,
+        attempts: e.attempts || 1,
+        completed: e.completed !== false,
+        submittedAt: e.submittedAt || 0,
+      }));
+      store.boards[challenge.id] = [...actual, ...local];
+      return store.boards[challenge.id];
+    }
     if (!store.boards[challenge.id]) store.boards[challenge.id] = syntheticBoard(challenge);
     return store.boards[challenge.id];
   }
@@ -286,6 +302,7 @@
     return d ? `${d}d ${h}h` : h ? `${h}h ${m}m` : `${m}m`;
   };
 
+  let snapshot = null;
   let challenges = activeChallenges(Date.now());
   let selectedId = store.selectedId || challenges[0].id;
   if (!challenges.some((c) => c.id === selectedId)) selectedId = challenges[0].id;
@@ -370,6 +387,20 @@
     $('history').innerHTML = cards;
   }
 
+  async function loadSnapshot() {
+    try {
+      const res = await fetch('./data.json', { cache: 'no-store' });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (!data || !Array.isArray(data.challenges) || !data.challenges.length) return;
+      snapshot = data;
+      const when = data.generatedAt ? new Date(data.generatedAt).toLocaleString() : 'recently';
+      const scores = Object.values(data.boards || {}).reduce((n, list) => n + list.length, 0);
+      $('dataSource').textContent = `Scores loaded from a live server snapshot (${scores} scores, updated ${when}).`;
+    } catch {}
+  }
+
+  loadSnapshot().then(() => { renderAll(); });
   renderAll();
   setInterval(() => { renderCards(); const c = currentChallenge(); const info = $('roomInfo'); if (info) info.innerHTML = `${escapeHtml(c.map)} · rule ${escapeHtml(c.rule)} · metric <strong>${METRICS[c.metric].label}</strong> · ends in ${formatRemaining(c.endAt - Date.now())}`; }, 30000);
 })();

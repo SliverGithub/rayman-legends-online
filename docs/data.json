@@ -1,0 +1,70 @@
+{
+  "generatedAt": "2026-12-26T13:39:40.191Z",
+  "source": "rayman-legends-online snapshot",
+  "challenges": [
+    {
+      "id": "2026-12-26-daily-normal",
+      "period": "2026-12-26",
+      "frequency": "daily",
+      "expert": false,
+      "map": "goingdown/spikyroad",
+      "rule": "challenge_run_main",
+      "metric": "distance",
+      "title": "Daily Challenge",
+      "startAt": 1798243200000,
+      "endAt": 1798329600000
+    },
+    {
+      "id": "2026-12-26-daily-expert",
+      "period": "2026-12-26",
+      "frequency": "daily",
+      "expert": true,
+      "map": "run/challengerun",
+      "rule": "challenge_run_main",
+      "metric": "time",
+      "title": "Daily Challenge (Expert)",
+      "startAt": 1798243200000,
+      "endAt": 1798329600000
+    },
+    {
+      "id": "2026-W52-weekly-normal",
+      "period": "2026-W52",
+      "frequency": "weekly",
+      "expert": false,
+      "map": "goingdown/spikyroad",
+      "rule": "challenge_run_main",
+      "metric": "distance",
+      "title": "Weekly Challenge",
+      "startAt": 1797811200000,
+      "endAt": 1798416000000
+    },
+    {
+      "id": "2026-W52-weekly-expert",
+      "period": "2026-W52",
+      "frequency": "weekly",
+      "expert": true,
+      "map": "run/challengerun",
+      "rule": "challenge_run_main",
+      "metric": "time",
+      "title": "Weekly Challenge (Expert)",
+      "startAt": 1797811200000,
+      "endAt": 1798416000000
+    }
+  ],
+  "boards": {
+    "2026-12-26-daily-normal": [
+      {
+        "name": "Slivy",
+        "country": "PL",
+        "value": 642,
+        "rank": 1,
+        "attempts": 4,
+        "completed": true,
+        "submittedAt": 1798286240875
+      }
+    ],
+    "2026-12-26-daily-expert": [],
+    "2026-W52-weekly-normal": [],
+    "2026-W52-weekly-expert": []
+  }
+}
