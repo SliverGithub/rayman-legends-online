@@ -3139,6 +3139,14 @@ fn send_response(stream: &mut TcpStream, status: u16, body: &str) {
 }
 
 fn split_target(target: &str) -> (String, HashMap<String, String>) {
+    let target = if let Some((_, rest)) = target.split_once("://") {
+        match rest.find('/') {
+            Some(i) => &rest[i..],
+            None => "/",
+        }
+    } else {
+        target
+    };
     let (path, query_s) = match target.split_once('?') {
         Some((p, q)) => (p.to_string(), q),
         None => (target.to_string(), ""),

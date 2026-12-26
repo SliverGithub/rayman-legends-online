@@ -538,9 +538,14 @@ static void patch_import_table(HMODULE mod, const char *dll_name,
         if (!table[k].name) continue;
         if (imp_name) {
           if (strcmp(imp_name, table[k].name) == 0) { target = (void *)iat->u1.Function; replacement = table[k].hook; break; }
-        } else {
-          void *real = (void *)GetProcAddress(GetModuleHandleA(dll_name), (LPCSTR)(ULONG_PTR)(orig->u1.Ordinal & 0xffff));
-          if (real && real == (void *)iat->u1.Function) { target = real; replacement = table[k].hook; break; }
+        }
+      }
+      if (!imp_name) {
+        void *real = (void *)iat->u1.Function;
+        for (int k = 0; k < 8; k++) {
+          if (!table[k].name) continue;
+          void *named = (void *)GetProcAddress(GetModuleHandleA(dll_name), table[k].name);
+          if (named && named == real) { replacement = table[k].hook; break; }
         }
       }
       if (replacement) {
