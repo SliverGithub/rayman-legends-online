@@ -1,0 +1,378 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rayman Legends Online — Interactive Challenge Demo</title>
+<style>
+  :root {
+    --bg: #0d1117; --panel: #151b24; --panel2: #1c2430; --line: #2b3645;
+    --fg: #e6edf3; --muted: #93a1b1; --accent: #e8d59a; --accent2: #7aa2ff;
+    --good: #67d391; --bad: #ff8f8f;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: radial-gradient(1200px 600px at 70% -10%, #1a2b3a, #0d1117 60%); color: var(--fg); font: 15px/1.55 system-ui, -apple-system, Segoe UI, sans-serif; }
+  a { color: var(--accent2); }
+  main { max-width: 1120px; margin: 0 auto; padding: 28px 18px 70px; }
+  header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: end; gap: 14px; margin-bottom: 18px; }
+  h1 { margin: 0; font-size: 28px; letter-spacing: .04em; }
+  h2 { font-size: 18px; margin: 0 0 12px; color: var(--accent); letter-spacing: .03em; }
+  h3 { font-size: 15px; margin: 0 0 8px; }
+  .sub { color: var(--muted); margin: 4px 0 0; }
+  .notice { border: 1px solid #5b4a24; background: #211b10; color: #f1dfb3; border-radius: 10px; padding: 10px 14px; font-size: 13px; margin-bottom: 20px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 12px; }
+  .card { background: linear-gradient(180deg, var(--panel), #121820); border: 1px solid var(--line); border-radius: 12px; padding: 14px; }
+  .challenge { cursor: pointer; transition: transform .12s ease, border-color .12s ease; }
+  .challenge:hover { transform: translateY(-2px); border-color: #55657a; }
+  .challenge.active { border-color: var(--accent); box-shadow: 0 0 0 1px rgba(232,213,154,.25) inset; }
+  .tag { display: inline-block; font-size: 11px; padding: 2px 7px; border-radius: 999px; background: #273244; color: #cfd8e3; margin-right: 6px; }
+  .tag.expert { background: #4a2530; color: #ffb3c0; }
+  .tag.weekly { background: #223a4d; color: #a9dcff; }
+  .big { font-size: 22px; font-weight: 650; margin: 6px 0 2px; }
+  .muted { color: var(--muted); font-size: 13px; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  input, select, button { font: inherit; color: var(--fg); background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; }
+  input[type=number] { width: 130px; }
+  button { cursor: pointer; }
+  button.primary { background: var(--accent); color: #1b1b1b; border-color: var(--accent); font-weight: 650; }
+  button:disabled { opacity: .5; cursor: default; }
+  section { margin-top: 22px; }
+  .split { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(260px, .75fr); gap: 14px; }
+  @media (max-width: 800px) { .split { grid-template-columns: 1fr; } }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 7px 6px; border-top: 1px solid var(--line); }
+  th { color: var(--muted); font-weight: 600; font-size: 12px; }
+  tr.me td { background: rgba(232,213,154,.08); }
+  .graph { position: relative; height: 150px; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: #0e131a; margin-top: 10px; }
+  .band { position: absolute; left: 0; right: 0; font-size: 11px; color: #d9e2ec; padding: 2px 8px; }
+  .band.diamond { top: 0; height: 25%; background: rgba(155, 89, 182, .35); }
+  .band.gold { top: 25%; height: 25%; background: rgba(212, 157, 55, .28); }
+  .band.silver { top: 50%; height: 25%; background: rgba(150, 170, 190, .24); }
+  .band.bronze { top: 75%; height: 25%; background: rgba(150, 94, 59, .28); }
+  .marker { position: absolute; right: 10px; top: 8px; bottom: 8px; width: 2px; background: var(--accent); }
+  .marker span { position: absolute; right: 6px; top: 0; white-space: nowrap; font-size: 12px; background: #0b0f14; border: 1px solid var(--line); border-radius: 6px; padding: 1px 6px; }
+  .medal { font-weight: 700; }
+  .medal.diamond { color: #d9a6ff; } .medal.gold { color: #ffd36e; } .medal.silver { color: #c6d3df; } .medal.bronze { color: #e0a37c; }
+  .polaroid { background: #f5f1e6; color: #28231d; border-radius: 8px; padding: 8px 8px 10px; box-shadow: 0 6px 16px rgba(0,0,0,.3); transform: rotate(-.7deg); }
+  .polaroid:nth-child(even) { transform: rotate(.8deg); }
+  .polaroid .pic { height: 64px; border-radius: 4px; background: linear-gradient(135deg, #51336c, #263b5e); display: flex; align-items: center; justify-content: center; color: #fff; font-size: 12px; margin-bottom: 6px; }
+  .polaroid .cap { font-size: 12px; line-height: 1.35; }
+  .methods { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 6px 14px; font-size: 12px; }
+  .methods div { padding: 3px 0; border-bottom: 1px dashed #24303e; }
+  code { font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; color: #c7d2de; background: #10161e; border: 1px solid #263241; border-radius: 5px; padding: 1px 5px; }
+  footer { margin-top: 30px; color: var(--muted); font-size: 12px; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div>
+      <h1>RAYMAN LEGENDS ONLINE</h1>
+      <p class="sub">Interactive demo of the self-hosted weekly/daily challenge server</p>
+    </div>
+    <div class="row">
+      <label class="muted">Player <input id="playerName" maxlength="24" value="DemoPlayer" size="14"></label>
+      <label class="muted">Country <input id="playerCountry" maxlength="2" value="PL" size="3"></label>
+    </div>
+  </header>
+
+  <div class="notice">
+    <strong>Legal demo:</strong> this page runs entirely in your browser and contains no Rayman Legends assets, executables, DLLs, or saves.
+    It demonstrates the online challenge service logic (rotation, scoring, medal thresholds, leaderboards, history).
+    Playing the real game requires your own legal copy. Source: <a href="https://github.com/SliverGithub/rayman-legends-online">rayman-legends-online</a>
+    and <a href="https://github.com/SliverGithub/rayman-legends-webwindows">rayman-legends-webwindows</a>.
+  </div>
+
+  <section>
+    <h2>Active Challenges</h2>
+    <div id="challengeCards" class="grid"></div>
+  </section>
+
+  <section>
+    <div class="split">
+      <div class="card">
+        <div id="roomHead"></div>
+        <div id="roomInfo" class="muted" style="margin-top:6px"></div>
+        <div class="graph" id="medalGraph"></div>
+        <div style="margin-top:12px" id="runForm"></div>
+        <div id="submitResult" class="muted" style="margin-top:8px"></div>
+      </div>
+      <div class="card">
+        <h3>Leaderboard</h3>
+        <div id="boardWrap"></div>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <div class="split">
+      <div class="card">
+        <h2>Past Challenge Polaroids</h2>
+        <div id="history" class="grid" style="grid-template-columns:repeat(auto-fit,minmax(170px,1fr))"></div>
+      </div>
+      <div class="card">
+        <h2>OLS Protocol Coverage</h2>
+        <div class="methods">
+          <div><code>1</code> LoadVersion</div><div><code>2</code> SaveLocale</div>
+          <div><code>3</code> SaveProfile</div><div><code>4</code> LoadIDCard</div>
+          <div><code>5</code> QueryFriendProfiles</div><div><code>6</code> QueryUbisoftProfiles</div>
+          <div><code>7</code> CreateMessage</div><div><code>8</code> QueryMessage</div>
+          <div><code>9</code> QueryLeaderboard</div><div><code>10</code> QuerySmartSelection</div>
+          <div><code>11</code> SaveScore</div><div><code>12</code> SaveScoreInvasion</div>
+          <div><code>13</code> SaveGhost</div><div><code>14</code> QueryCompetitionsInfos</div>
+          <div><code>15</code> QueryCompetitionsHistory</div><div><code>16</code> QueryCompetitionOfTheDay</div>
+          <div><code>17</code> SaveLevelProgression</div>
+        </div>
+        <p class="muted" style="margin-top:10px">All 17 OLSStorage methods have Rust handlers, with PRUDP/RC4/RMC framing, UDP bridge, HTTP API, ghosts, and Windows client tools in the repo.</p>
+      </div>
+    </div>
+  </section>
+
+  <footer>
+    Demo data is synthetic and stored only in this browser's localStorage. The real server is a standalone Rust binary; see the README to run it with your own legal game copy.
+  </footer>
+</main>
+<script>
+(() => {
+  'use strict';
+  const DAY = 86400000;
+  const WEEK = 7 * DAY;
+  const POOL = [
+    { map: 'goingup', rule: 'challenge_goingup_main', metric: 'distance' },
+    { map: 'goingdown/spikyroad', rule: 'challenge_run_main', metric: 'distance' },
+    { map: 'run/challengerun', rule: 'challenge_run_main', metric: 'time' },
+    { map: 'musical', rule: 'challenge_run_main', metric: 'time' },
+    { map: 'shaolinplaza', rule: 'challenge_run_main', metric: 'time' },
+    { map: 'drc/drc_run', rule: 'challenge_run_main', metric: 'time' },
+  ];
+  const SEED = 'demo-server';
+  const STORE_KEY = 'rayman-legends-demo-v1';
+  const METRICS = { time: { label: 'Time', unit: 's', lower: true, input: 'time' }, distance: { label: 'Distance', unit: 'm', lower: false, input: 'distance' }, lums: { label: 'Lums', unit: 'lums', lower: false, input: 'lums' } };
+  const MODES = [
+    { frequency: 'daily', expert: false, title: 'Daily Challenge' },
+    { frequency: 'weekly', expert: false, title: 'Weekly Challenge' },
+    { frequency: 'daily', expert: true, title: 'Daily Challenge (Expert)' },
+    { frequency: 'weekly', expert: true, title: 'Weekly Challenge (Expert)' },
+  ];
+
+  const $ = (id) => document.getElementById(id);
+  const mod = (n, m) => ((n % m) + m) % m;
+  const fmtNum = (n, metric) => metric === 'time' ? `${Number(n).toFixed(2)}s` : `${Math.round(n).toLocaleString()} ${metric === 'distance' ? 'm' : 'lums'}`;
+  const escapeHtml = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+  function hashSeed(s) {
+    let h = 2166136261;
+    for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619) >>> 0;
+    return h >>> 0;
+  }
+  function periodInfo(now, frequency) {
+    const d = new Date(now);
+    if (frequency === 'daily') {
+      const start = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
+      return { key: new Date(start).toISOString().slice(0, 10), start, end: start + DAY, serial: Math.floor(start / DAY) };
+    }
+    const day = Math.floor(now / DAY);
+    const dow = (new Date(day * DAY).getUTCDay() + 6) % 7;
+    const start = (day - dow) * DAY;
+    const sd = new Date(start);
+    const thu = new Date((day - dow + 3) * DAY);
+    const year = thu.getUTCFullYear();
+    const jan1 = Date.UTC(year, 0, 1);
+    const week = Math.floor(((day - dow + 3) * DAY - jan1) / WEEK) + 1;
+    return { key: `${year}-W${String(week).padStart(2, '0')}`, start, end: start + WEEK, serial: Math.floor(start / WEEK) };
+  }
+  function activeChallenges(now) {
+    return MODES.map((m) => {
+      const p = periodInfo(now, m.frequency);
+      const id = `${p.key}-${m.frequency}-${m.expert ? 'expert' : 'normal'}`;
+      const offset = hashSeed(SEED) % POOL.length;
+      const index = mod(p.serial + offset + (m.expert ? 1 : 0), POOL.length);
+      const pick = POOL[index];
+      return { ...m, id, period: p.key, startAt: p.start, endAt: p.end, map: pick.map, rule: pick.rule, metric: pick.metric };
+    });
+  }
+  function pastChallenges(now) {
+    const out = [];
+    const add = (t, modes) => {
+      for (const m of modes) {
+        const p = periodInfo(t, m.frequency);
+        const id = `${p.key}-${m.frequency}-${m.expert ? 'expert' : 'normal'}`;
+        const offsetSeed = hashSeed(SEED) % POOL.length;
+        const index = mod(p.serial + offsetSeed + (m.expert ? 1 : 0), POOL.length);
+        const pick = POOL[index];
+        out.push({ ...m, id, period: p.key, startAt: p.start, endAt: p.end, map: pick.map, rule: pick.rule, metric: pick.metric });
+      }
+    };
+    for (const offset of [1, 2]) add(now - offset * DAY, MODES.filter((m) => m.frequency === 'daily'));
+    add(now - WEEK, MODES.filter((m) => m.frequency === 'weekly'));
+    out.sort((a, b) => b.endAt - a.endAt);
+    return out.slice(0, 5);
+  }
+
+  function loadStore() {
+    try { return JSON.parse(localStorage.getItem(STORE_KEY)) || {}; } catch { return {}; }
+  }
+  let store = loadStore();
+  store.boards = store.boards || {};
+  store.history = store.history || {};
+  store.player = store.player || { name: 'DemoPlayer', country: 'PL' };
+  const saveStore = () => { try { localStorage.setItem(STORE_KEY, JSON.stringify(store)); } catch {} };
+  $('playerName').value = store.player.name || 'DemoPlayer';
+  $('playerCountry').value = store.player.country || 'PL';
+  $('playerName').addEventListener('input', () => { store.player.name = $('playerName').value.trim() || 'Player'; renderAll(); });
+  $('playerCountry').addEventListener('input', () => { store.player.country = ($('playerCountry').value || 'PL').toUpperCase().slice(0, 2); $('playerCountry').value = store.player.country; renderAll(); });
+
+  function syntheticBoard(challenge) {
+    const h = hashSeed(challenge.id);
+    const names = ['DemoNova', 'DemoBolt', 'DemoLumen', 'DemoRookie'];
+    const values = challenge.metric === 'time' ? [42.5, 55.1, 68.4, 82.0] : challenge.metric === 'distance' ? [320, 520, 740, 980] : [120, 260, 410, 560];
+    const factor = 0.85 + ((h % 31) / 100);
+    return names.map((name, i) => ({
+      playerId: `demo-${i}`, name, country: ['US', 'DE', 'FR', 'PL'][i],
+      value: +(values[i] * factor).toFixed(challenge.metric === 'time' ? 2 : 0),
+      attempts: 3, completed: true, submittedAt: h + i * 1000 + 1,
+    }));
+  }
+
+  function boardFor(challenge) {
+    if (!store.boards[challenge.id]) store.boards[challenge.id] = syntheticBoard(challenge);
+    return store.boards[challenge.id];
+  }
+  function rankEntries(challenge, entries) {
+    return [...entries].sort((a, b) => {
+      if (challenge.metric === 'time') {
+        const ac = a.completed && a.value > 0, bc = b.completed && b.value > 0;
+        if (ac !== bc) return ac ? -1 : 1;
+        if (ac && a.value !== b.value) return a.value - b.value;
+      } else {
+        const diff = b.value - a.value;
+        if (diff) return diff;
+      }
+      return a.submittedAt - b.submittedAt;
+    }).map((e, i) => ({ ...e, rank: i + 1 }));
+  }
+  function medalThresholds(challenge, ranked) {
+    const values = ranked.map((e) => Number(e.value)).filter((v) => v > 0);
+    if (!values.length) return challenge.metric === 'time' ? [180, 120, 90, 60] : challenge.metric === 'distance' ? [300, 600, 900, 1200] : [200, 400, 600, 800];
+    if (challenge.metric === 'time') {
+      const best = Math.min(...values);
+      return [best * 2.2, best * 1.7, best * 1.3, best * 1.05];
+    }
+    const top = Math.max(...values);
+    return [top * 0.25, top * 0.5, top * 0.75, top * 0.9];
+  }
+  function medalTier(metric, score, thresholds) {
+    if (!(score > 0)) return 0;
+    let tier = 0;
+    for (let i = 0; i < thresholds.length; i++) {
+      const ok = metric === 'time' ? score <= thresholds[i] : score >= thresholds[i];
+      if (ok) tier = i;
+      else if (metric === 'time') break;
+    }
+    return tier;
+  }
+  function historyMedal(rank, maxRank) {
+    const pct = (rank / Math.max(1, maxRank)) * 100;
+    if (pct <= 1) return 'diamond';
+    if (pct <= 10) return 'gold';
+    if (pct <= 50) return 'silver';
+    if (pct <= 95) return 'bronze';
+    return 'none';
+  }
+  const MEDAL_NAMES = ['bronze', 'silver', 'gold', 'diamond'];
+  const formatRemaining = (ms) => {
+    const s = Math.max(0, Math.ceil(ms / 1000));
+    const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60);
+    return d ? `${d}d ${h}h` : h ? `${h}h ${m}m` : `${m}m`;
+  };
+
+  let challenges = activeChallenges(Date.now());
+  let selectedId = store.selectedId || challenges[0].id;
+  if (!challenges.some((c) => c.id === selectedId)) selectedId = challenges[0].id;
+  store.selectedId = selectedId;
+
+  function renderAll() {
+    challenges = activeChallenges(Date.now());
+    renderCards();
+    renderRoom();
+    renderHistory();
+  }
+  function renderCards() {
+    const wrap = $('challengeCards');
+    wrap.innerHTML = challenges.map((c) => `
+      <div class="card challenge ${c.id === selectedId ? 'active' : ''}" data-id="${escapeHtml(c.id)}">
+        <div><span class="tag ${c.expert ? 'expert' : ''}">${c.frequency.toUpperCase()}${c.expert ? ' EXPERT' : ''}</span></div>
+        <div class="big">${escapeHtml(c.title)}</div>
+        <div class="muted">${escapeHtml(c.map)} · ${escapeHtml(c.metric)}</div>
+        <div class="muted" style="margin-top:6px">Ends in <strong>${formatRemaining(c.endAt - Date.now())}</strong></div>
+      </div>`).join('');
+    wrap.querySelectorAll('.challenge').forEach((el) => el.onclick = () => { selectedId = el.dataset.id; store.selectedId = selectedId; saveStore(); renderAll(); });
+  }
+  function currentChallenge() { return challenges.find((c) => c.id === selectedId) || challenges[0]; }
+
+  function renderRoom() {
+    const c = currentChallenge();
+    const board = boardFor(c);
+    const ranked = rankEntries(c, board);
+    const thresholds = medalThresholds(c, ranked);
+    const metric = METRICS[c.metric];
+    $('roomHead').innerHTML = `<h2>${escapeHtml(c.title)}</h2>`;
+    $('roomInfo').innerHTML = `${escapeHtml(c.map)} · rule ${escapeHtml(c.rule)} · metric <strong>${metric.label}</strong> · ends in ${formatRemaining(c.endAt - Date.now())}`;
+    const order = ['diamond', 'gold', 'silver', 'bronze'];
+    const parts = c.metric === 'time' ? [...thresholds].reverse() : [...thresholds];
+    $('medalGraph').innerHTML = order.map((tier, i) => {
+      const val = parts[i];
+      return `<div class="band ${tier}"><strong>${tier.toUpperCase()}</strong> · ${fmtNum(val, c.metric)}</div>`;
+    }).join('') + `<div class="marker"><span>${escapeHtml(store.player.name || 'You')}</span></div>`;
+    const table = ranked.map((e) => {
+      const tier = medalTier(c.metric, e.value, thresholds);
+      const me = e.playerId === 'me';
+      return `<tr class="${me ? 'me' : ''}"><td>${e.rank}</td><td>${escapeHtml(e.name)}</td><td>${escapeHtml(e.country || '')}</td><td>${fmtNum(e.value, c.metric)}</td><td class="medal ${MEDAL_NAMES[tier]}">${MEDAL_NAMES[tier]}</td></tr>`;
+    }).join('');
+    $('boardWrap').innerHTML = `<table><thead><tr><th>#</th><th>Player</th><th>CC</th><th>Score</th><th>Medal</th></tr></thead><tbody>${table}</tbody></table>`;
+    const input = c.metric === 'time'
+      ? `<label class="muted">Run time (s) <input id="runValue" type="number" min="0" step="0.01" value="32.5"></label>`
+      : c.metric === 'distance'
+      ? `<label class="muted">Distance (m) <input id="runValue" type="number" min="0" step="1" value="450"></label>`
+      : `<label class="muted">Lums <input id="runValue" type="number" min="0" step="1" value="300"></label>`;
+    $('runForm').innerHTML = `<div class="row">${input}<button id="submitRun" class="primary">Simulate run &amp; SaveScore</button></div>`;
+    $('submitRun').onclick = () => submitRun(c);
+  }
+  function submitRun(c) {
+    const value = Number($('runValue').value);
+    if (!Number.isFinite(value) || value <= 0) { $('submitResult').textContent = 'Enter a positive score.'; return; }
+    const board = boardFor(c);
+    const prev = board.find((e) => e.playerId === 'me');
+    const entry = { playerId: 'me', name: store.player.name || 'Player', country: store.player.country || 'PL', value: c.metric === 'time' ? +value.toFixed(2) : Math.round(value), attempts: (prev?.attempts || 0) + 1, completed: true, submittedAt: Date.now() };
+    let improved = false;
+    if (!prev) { board.push(entry); improved = true; }
+    else if ((c.metric === 'time' && entry.value < prev.value) || (c.metric !== 'time' && entry.value > prev.value)) { Object.assign(prev, entry); improved = true; }
+    else { prev.attempts++; prev.name = entry.name; }
+    saveStore();
+    renderRoom();
+    const ranked = rankEntries(c, boardFor(c));
+    const thresholds = medalThresholds(c, ranked);
+    const best = board.find((e) => e.playerId === 'me');
+    const tier = medalTier(c.metric, best.value, thresholds);
+    $('submitResult').innerHTML = `SaveScore: saved=${improved ? 'true' : 'false'} · medal=<span class="medal ${MEDAL_NAMES[tier]}">${MEDAL_NAMES[tier]}</span> · rank #${ranked.find((e) => e.playerId === 'me').rank} of ${ranked.length}`;
+  }
+
+  function renderHistory() {
+    const now = Date.now();
+    const past = pastChallenges(now);
+    const cards = past.map((c, i) => {
+      const synthetic = i === 0 ? { rank: 1, maxRank: 1000, value: c.metric === 'time' ? 28.4 : c.metric === 'distance' ? 1280 : 820 } : { rank: 110 + i * 40, maxRank: 1000, value: c.metric === 'time' ? 48.2 : c.metric === 'distance' ? 640 : 420 };
+      store.history[c.id] = store.history[c.id] || synthetic;
+      const h = store.history[c.id];
+      const tier = historyMedal(h.rank, h.maxRank);
+      return `<div class="polaroid"><div class="pic"><span class="medal ${tier}" style="color:#fff">${tier.toUpperCase()}</span></div><div class="cap"><strong>${escapeHtml(c.title)}</strong><br>${escapeHtml(c.map)}<br>#${h.rank} / ${h.maxRank}<br><span class="muted">${new Date(c.startAt).toISOString().slice(0, 10)}</span></div></div>`;
+    }).join('');
+    $('history').innerHTML = cards;
+  }
+
+  renderAll();
+  setInterval(() => { renderCards(); const c = currentChallenge(); const info = $('roomInfo'); if (info) info.innerHTML = `${escapeHtml(c.map)} · rule ${escapeHtml(c.rule)} · metric <strong>${METRICS[c.metric].label}</strong> · ends in ${formatRemaining(c.endAt - Date.now())}`; }, 30000);
+})();
+</script>
+</body>
+</html>
