@@ -581,6 +581,8 @@ struct AppState {
     identity_by_ip: HashMap<String, String>,
     last_save_id: u32,
     rate_buckets: HashMap<String, (i64, f64)>,
+    public_host: String,
+    udp_port: u16,
 }
 
 #[derive(Clone, Debug)]
@@ -704,6 +706,8 @@ impl AppState {
             identity_by_ip: HashMap::new(),
             last_save_id: 0,
             rate_buckets: HashMap::new(),
+            public_host: "127.0.0.1".to_string(),
+            udp_port: 21030,
         };
         app.remember_active(now_ms());
         app.save();
@@ -989,6 +993,11 @@ impl AppState {
             self.save();
         }
         changed
+    }
+
+    fn set_public(&mut self, host: String, udp_port: u16) {
+        self.public_host = host;
+        self.udp_port = udp_port;
     }
 
     fn remember_identity(&mut self, client_key: &str, identity: &str) {
@@ -2339,7 +2348,8 @@ impl AppState {
             return rmc_response(proto, call_id, method_id, &w.out());
         }
         if proto == 16 && method_id == 6 {
-            let w = RmcWriter::new().u32(0x00010001).u32(1).str("prudp:/address=127.0.0.1;port=21030;sid=14;type=2");
+            let url = format!("prudp:/address={};port={};sid=14;type=2", self.public_host, self.udp_port);
+            let w = RmcWriter::new().u32(0x00010001).u32(1).str(&url);
             return rmc_response(proto, call_id, method_id, &w.out());
         }
         if proto == 36 && method_id == 4 {
@@ -2409,7 +2419,7 @@ impl AppState {
                 let content_id = (u32_le(params, 4) as u64) | ((u32_le(params, 8) as u64) << 32);
                 let path = format!("/api/ubistorage/{:x}_{:x}", type_id, content_id);
                 self.append_udp_log(&format!("userstorage method=9 type={} id={} -> http://127.0.0.1{}", type_id, content_id, path));
-                let w = RmcWriter::new().str("http://").str("127.0.0.1").str(&path);
+                let w = RmcWriter::new().str("http://").str(&self.public_host).str(&path);
                 return rmc_response(proto, call_id, method_id, &w.out());
             }
             // SaveContentAndGetUploadInfo: request = properties qlist, size u32,
@@ -2435,7 +2445,7 @@ impl AppState {
                 type_id, id, size, path
             ));
             let w = RmcWriter::new()
-                .str("http://").str("127.0.0.1").str(&path)
+                .str("http://").str(&self.public_host).str(&path)
                 .u64(id).u32(0);
             return rmc_response(proto, call_id, method_id, &w.out());
         }
@@ -3646,6 +3656,7 @@ fn main() {
         }
     };
     loaded_app.purge_demo_players();
+    loaded_app.set_public(opts.public_host.clone(), opts.udp_port);
     let app = Arc::new(Mutex::new(loaded_app));
     let server_config = Arc::new(ServerConfig { public_host: opts.public_host.clone(), udp_port: opts.udp_port });
     let udp_socket = match UdpSocket::bind((opts.udp_host.as_str(), opts.udp_port)) {

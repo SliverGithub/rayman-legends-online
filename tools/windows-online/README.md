@@ -16,6 +16,10 @@ server:
 - reads the server address from `server.txt` next to the exe (or
   `%LOCALAPPDATA%\RaymanLegendsOnline\server.txt`): `host` or
   `host:http_port`, default `127.0.0.1:80`;
+- optional `public_host.txt` next to the exe: if set, DNS lookups for that
+  public hostname (including `gethostbyname` used by PRUDP) are redirected to
+  `server.txt`'s host — useful when a client has no direct route to the public
+  server address (e.g. Wine test over a local tunnel);
 - writes `OnlineConfigHost.txt` with that host next to the exe;
 - patches the exe's IAT for `getaddrinfo` / `GetAddrInfoW` / `connect` /
   `WSAConnect` / `sendto` / `WSASendTo` / `WinHttpConnect` so `*.ubi.com` and

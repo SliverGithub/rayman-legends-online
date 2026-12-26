@@ -20,6 +20,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stddef.h>
 
 #define RET __declspec(dllexport) int __cdecl
 
@@ -33,6 +34,8 @@ static unsigned char g_mac[6];
 static int g_hooks_installed = 0;
 static char g_server_host[256] = "127.0.0.1";
 static wchar_t g_server_host_w[256] = L"127.0.0.1";
+static char g_public_host[256];
+static wchar_t g_public_host_w[256];
 static unsigned short g_http_port = 80;
 static unsigned long g_server_ip = 0;
 
@@ -110,7 +113,8 @@ static int init_identity(void) {
     h1 = (h1 ^ (unsigned char)token[i]) * 16777619u;
     h2 = (h2 ^ (unsigned char)token[i]) * 2246822519u;
   }
-  g_mac[0] = (unsigned char)(((h1 >> 0) & 255) | 2) & 0xfe;
+  g_mac[0] = (unsigned char)((h1 >> 0) & 0xfc);
+  if (!g_mac[0]) g_mac[0] = 0x10;
   g_mac[1] = (unsigned char)((h1 >> 8) & 255);
   g_mac[2] = (unsigned char)((h1 >> 16) & 255);
   g_mac[3] = (unsigned char)((h2 >> 0) & 255);
@@ -186,6 +190,31 @@ static void load_server_config(void) {
   g_server_ip = 0;
   char msg[320];
   snprintf(msg, sizeof(msg), "server config %s:%u", g_server_host, (unsigned)g_http_port);
+  log_line(msg);
+}
+
+static void load_public_host(void) {
+  init_paths();
+  char path[MAX_PATH], raw[256];
+  raw[0] = 0;
+  snprintf(path, sizeof(path), "%s\\public_host.txt", g_dir);
+  int n = read_text_file(path, raw, sizeof(raw));
+  if (n <= 0) {
+    snprintf(path, sizeof(path), "%s\\public_host.txt", app_data_dir());
+    n = read_text_file(path, raw, sizeof(raw));
+  }
+  if (n <= 0) return;
+  int i = 0;
+  while (raw[i] == ' ' || raw[i] == '\t') i++;
+  int j = 0;
+  while (raw[i] && j < 255 && raw[i] > 0x20 && raw[i] != '/' && raw[i] != '\\') {
+    g_public_host[j++] = raw[i++];
+  }
+  g_public_host[j] = 0;
+  if (!g_public_host[0]) return;
+  MultiByteToWideChar(CP_ACP, 0, g_public_host, -1, g_public_host_w, 256);
+  char msg[320];
+  snprintf(msg, sizeof(msg), "public host redirect %s", g_public_host);
   log_line(msg);
 }
 
@@ -394,13 +423,33 @@ static int WSAAPI hook_getaddrinfo(PCSTR node, PCSTR service, const ADDRINFOA *h
   if (node && is_ubi_host_a(node)) {
     log_line("redirect getaddrinfo -> server.txt host");
     node = g_server_host;
+  } else if (node && g_public_host[0] && _stricmp(node, g_public_host) == 0) {
+    log_line("redirect public host -> server.txt host");
+    node = g_server_host;
   }
   return real_getaddrinfo(node, service, hints, res);
 }
+typedef struct hostent *(WSAAPI *gethostbyname_fn)(const char *);
+static gethostbyname_fn real_gethostbyname;
+static struct hostent *WSAAPI hook_gethostbyname(const char *name) {
+  if (!real_gethostbyname) real_gethostbyname = (gethostbyname_fn)GetProcAddress(GetModuleHandleA("ws2_32.dll"), "gethostbyname");
+  if (name && is_ubi_host_a(name)) {
+    log_line("redirect gethostbyname -> server.txt host");
+    name = g_server_host;
+  } else if (name && g_public_host[0] && _stricmp(name, g_public_host) == 0) {
+    log_line("redirect public host gethostbyname -> server.txt host");
+    name = g_server_host;
+  }
+  return real_gethostbyname(name);
+}
+
 static int WSAAPI hook_GetAddrInfoW(PCWSTR node, PCWSTR service, const ADDRINFOW *hints, PADDRINFOW *res) {
   if (!real_GetAddrInfoW) real_GetAddrInfoW = (GetAddrInfoW_fn)GetProcAddress(GetModuleHandleA("ws2_32.dll"), "GetAddrInfoW");
   if (node && is_ubi_host_w(node)) {
     log_line("redirect GetAddrInfoW -> server.txt host");
+    node = g_server_host_w;
+  } else if (node && g_public_host_w[0] && _wcsicmp(node, g_public_host_w) == 0) {
+    log_line("redirect public host (W) -> server.txt host");
     node = g_server_host_w;
   }
   return real_GetAddrInfoW(node, service, hints, res);
@@ -486,7 +535,7 @@ static int WSAAPI hook_WSASendTo(SOCKET s, LPWSABUF bufs, DWORD count, LPDWORD s
 }
 static HINTERNET WINAPI hook_WinHttpConnect(HINTERNET session, LPCWSTR host, INTERNET_PORT port, DWORD reserved) {
   if (!real_WinHttpConnect) real_WinHttpConnect = (WinHttpConnect_fn)GetProcAddress(GetModuleHandleA("winhttp.dll"), "WinHttpConnect");
-  if (host && is_ubi_host_w(host)) {
+  if (host && (is_ubi_host_w(host) || (g_public_host_w[0] && _wcsicmp(host, g_public_host_w) == 0))) {
     host = g_server_host_w;
     if (port == 80) port = (INTERNET_PORT)g_http_port;
     log_line("redirect WinHttpConnect -> server.txt host");
@@ -502,11 +551,21 @@ static ULONG WINAPI hook_GetAdaptersAddresses(ULONG family, ULONG flags, PVOID r
     real_GetAdaptersAddresses = (GetAdaptersAddresses_fn)GetProcAddress(GetModuleHandleA("iphlpapi.dll"), "GetAdaptersAddresses");
   if (!real_GetAdaptersAddresses) return 111;
   ULONG r = real_GetAdaptersAddresses(family, flags, reserved, addrs, size);
-  if (r == NO_ERROR && addrs && init_identity()) {
-    for (PIP_ADAPTER_ADDRESSES p = addrs; p; p = p->Next) {
-      p->PhysicalAddressLength = 6;
-      memcpy(p->PhysicalAddress, g_mac, 6);
-    }
+  if (r == NO_ERROR && addrs && size && *size >= 0x48 && init_identity()) {
+    // Present one synthetic Ethernet adapter with our stable MAC; Wine's
+    // adapters are WLAN/loopback and the game rejects them for tracking.
+    BYTE *raw = (BYTE *)addrs;
+    SIZE_T clear = *size < sizeof(IP_ADAPTER_ADDRESSES) ? *size : sizeof(IP_ADAPTER_ADDRESSES);
+    if (clear > 0x48) clear = 0x48;
+    memset(raw, 0, clear);
+    addrs->Length = 0x150;
+    addrs->IfIndex = 1;
+    addrs->PhysicalAddressLength = 6;
+    memcpy(addrs->PhysicalAddress, g_mac, 6);
+    addrs->IfType = 6;
+    addrs->OperStatus = 1;
+    log_line("synthetic ethernet adapter injected");
+    return NO_ERROR;
   }
   return r;
 }
@@ -596,36 +655,44 @@ static void patch_sso_urls(void) {
   if (!memcmp(base + 0x9366d8, old2, strlen(old2))) { patch_sso_string(base + 0x9366d8, (int)strlen(old2), neu); patched = 1; }
   if (patched) log_line("patched SSO login URLs");
 }
-typedef void (__fastcall *fetch_fn)(void *);
 static DWORD WINAPI online_fetch_thread(LPVOID unused) {
   (void)unused;
   HMODULE exe = GetModuleHandleW(NULL);
   DWORD vtable = (DWORD)(ULONG_PTR)exe + 0x98df18;
-  DWORD fetch = (DWORD)(ULONG_PTR)exe + 0x184ac0;
   DWORD manager = 0;
   for (int tries = 0; tries < 120 && !manager; tries++) {
     Sleep(250);
     MEMORY_BASIC_INFORMATION mbi;
     BYTE *addr = (BYTE *)0x10000;
     BYTE *limit = (BYTE *)0x80000000;
+    static BYTE chunk[65536];
     while (addr < limit && VirtualQuery(addr, &mbi, sizeof(mbi))) {
-      BYTE *next = (BYTE *)mbi.BaseAddress + mbi.RegionSize;
+      BYTE *base = (BYTE *)mbi.BaseAddress;
+      BYTE *next = base + mbi.RegionSize;
       if (mbi.State == MEM_COMMIT &&
           (mbi.Protect & (PAGE_READWRITE | PAGE_EXECUTE_READWRITE)) &&
           !(mbi.Protect & PAGE_GUARD)) {
-        DWORD *d = (DWORD *)mbi.BaseAddress;
-        DWORD *e = (DWORD *)next;
-        while (d + 0x48 < e) {
-          if (*d == vtable) {
-            BYTE *obj = (BYTE *)d;
-            if (obj[0x118] == 0 && *(DWORD *)(obj + 0x11c) == 0) {
-              obj[0x118] = 1;
-              manager = (DWORD)(ULONG_PTR)obj;
-              log_line("OnlineConfig fetch enabled");
-              break;
+        for (SIZE_T off = 0; off + 4 <= mbi.RegionSize && !manager; off += sizeof(chunk) - 4) {
+          SIZE_T want = mbi.RegionSize - off;
+          if (want > sizeof(chunk)) want = sizeof(chunk);
+          SIZE_T got = 0;
+          if (!ReadProcessMemory(GetCurrentProcess(), base + off, chunk, want, &got) || got < 4) {
+            continue;
+          }
+          for (SIZE_T pos = 0; pos + 4 <= got; pos += 4) {
+            if (*(DWORD *)(chunk + pos) == vtable) {
+              BYTE obj[0x120];
+              if (ReadProcessMemory(GetCurrentProcess(), base + off + pos, obj, sizeof(obj), NULL) &&
+                  obj[0x118] == 0 && *(DWORD *)(obj + 0x11c) == 0) {
+                BYTE one = 1;
+                if (WriteProcessMemory(GetCurrentProcess(), base + off + pos + 0x118, &one, 1, NULL)) {
+                  manager = (DWORD)(ULONG_PTR)(base + off + pos);
+                  log_line("OnlineConfig fetch enabled");
+                  break;
+                }
+              }
             }
           }
-          d++;
         }
       }
       if (manager) break;
@@ -633,8 +700,7 @@ static DWORD WINAPI online_fetch_thread(LPVOID unused) {
     }
   }
   if (manager) {
-    Sleep(300);
-    ((fetch_fn)fetch)((void *)(ULONG_PTR)manager);
+    log_line("OnlineConfig fetch requested via flag");
   }
   return 0;
 }
@@ -653,11 +719,12 @@ static void install_hooks(void) {
   patch_import_table(exe, "ws2_32.dll",
     "getaddrinfo", hook_getaddrinfo,
     "GetAddrInfoW", hook_GetAddrInfoW,
+    "gethostbyname", hook_gethostbyname,
     "connect", hook_connect,
     "WSAConnect", hook_WSAConnect,
     "sendto", hook_sendto,
     "WSASendTo", hook_WSASendTo,
-    NULL, NULL, NULL, NULL);
+    NULL, NULL);
   patch_import_table(exe, "winhttp.dll",
     "WinHttpConnect", hook_WinHttpConnect,
     NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
@@ -673,6 +740,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved) {
   if (reason == DLL_PROCESS_ATTACH) {
     init_paths();
     load_server_config();
+    load_public_host();
     init_identity();
     create_marker();
     install_hooks();
