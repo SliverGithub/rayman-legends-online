@@ -395,6 +395,60 @@ struct Entry {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
+struct OlsAttribute {
+    #[serde(default)]
+    attribute_type: i8,
+    #[serde(default)]
+    attribute_value: u32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+struct OlsMessage {
+    #[serde(default)]
+    message_type: i8,
+    #[serde(default)]
+    prompt: bool,
+    #[serde(default)]
+    drc: bool,
+    #[serde(default)]
+    bloomberg: bool,
+    #[serde(default)]
+    date: i64,
+    #[serde(default)]
+    duration: u32,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    body: String,
+    #[serde(default)]
+    buttons: Vec<String>,
+    #[serde(default)]
+    attributes: Vec<OlsAttribute>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Default, PartialEq)]
+struct OlsLevel {
+    #[serde(default)]
+    level_id: u32,
+    #[serde(default)]
+    lums_count: u32,
+    #[serde(default)]
+    teensies_mask: u32,
+    #[serde(default)]
+    best_time: f32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+struct SavedGhost {
+    #[serde(default)]
+    id_competition: u32,
+    #[serde(default)]
+    id_costume: u32,
+    #[serde(default)]
+    score: f32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
 struct Override {
     map: String,
     rule: String,
@@ -457,6 +511,14 @@ struct Persisted {
     overrides: HashMap<String, Override>,
     #[serde(default)]
     players: HashMap<String, Player>,
+    #[serde(default)]
+    messages: HashMap<u32, Vec<OlsMessage>>,
+    #[serde(default)]
+    levels: HashMap<String, Vec<OlsLevel>>,
+    #[serde(default)]
+    invasion_scores: HashMap<String, f32>,
+    #[serde(default)]
+    ghosts_saved: HashMap<u64, SavedGhost>,
     #[serde(default = "default_next_pid")]
     next_pid: u32,
 }
@@ -473,6 +535,10 @@ impl Default for Persisted {
             scores: HashMap::new(),
             overrides: HashMap::new(),
             players: HashMap::new(),
+            messages: HashMap::new(),
+            levels: HashMap::new(),
+            invasion_scores: HashMap::new(),
+            ghosts_saved: HashMap::new(),
             next_pid: 1000,
         }
     }
@@ -595,6 +661,10 @@ impl AppState {
                         scores: loaded.scores,
                         overrides: loaded.overrides,
                         players: loaded.players,
+                        messages: loaded.messages,
+                        levels: loaded.levels,
+                        invasion_scores: loaded.invasion_scores,
+                        ghosts_saved: loaded.ghosts_saved,
                         next_pid: loaded.next_pid,
                     };
                 }
@@ -1730,6 +1800,13 @@ fn f32_le(b: &[u8], o: usize) -> f32 {
     f32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]])
 }
 
+fn u64_le(b: &[u8], o: usize) -> u64 {
+    if o + 8 > b.len() {
+        return 0;
+    }
+    u64::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3], b[o + 4], b[o + 5], b[o + 6], b[o + 7]])
+}
+
 // RMC string: u16 length including trailing NUL, then bytes (NUL-padded).
 fn rmc_string(b: &[u8], off: &mut usize) -> Option<String> {
     if *off + 2 > b.len() {
@@ -1946,6 +2023,24 @@ impl AppState {
             }
         }
         by_mode
+    }
+
+    fn competition_medal_counts(&self, identity: &str, now: i64) -> [u16; 4] {
+        let mut counts = [0u16; 4];
+        for c in self.state.challenges.values() {
+            if c.end_at > now {
+                continue;
+            }
+            let Some(scores) = self.state.scores.get(&c.id) else { continue };
+            if !scores.contains_key(identity) {
+                continue;
+            }
+            let mode = ols_mode_for_challenge(c) as usize;
+            if mode < 4 {
+                counts[mode] = counts[mode].saturating_add(1);
+            }
+        }
+        counts
     }
 
     fn ols_challenge_for_leaderboard_id(&self, id: u32, now: i64) -> Option<Challenge> {
@@ -2166,7 +2261,13 @@ impl AppState {
                         self.save();
                         self.append_udp_log(&format!("ols saveprofile identity={} raw={}", identity, hex_encode(params)));
                     }
-                    let w = RmcWriter::new().u16(0).u16(0).u16(0).u16(0).u8(0);
+                    let medals = self.competition_medal_counts(&identity, now);
+                    let w = RmcWriter::new()
+                        .u16(medals[0])
+                        .u16(medals[1])
+                        .u16(medals[2])
+                        .u16(medals[3])
+                        .u8(0);
                     return rmc_response(proto, call_id, method_id, &w.out());
                 }
                 4 => {
@@ -2207,15 +2308,101 @@ impl AppState {
                     return rmc_response(proto, call_id, method_id, &w.out());
                 }
                 6 => {
-                    let w = RmcWriter::new().u32(0);
+                    let identity = self.identity_for(session, client_key, identity_hint);
+                    let p = self.player_for(&identity);
+                    let country = if p.country.is_empty() { country_id("PL") } else { country_id(&p.country) } as u32;
+                    let w = RmcWriter::new()
+                        .u32(1)
+                        .u32(p.pid)
+                        .str(&p.name)
+                        .u32(p.stats.costume)
+                        .u32(country)
+                        .u8(p.stats.level.clamp(0, 255) as u8);
                     return rmc_response(proto, call_id, method_id, &w.out());
                 }
                 7 => {
-                    self.append_udp_log(&format!("ols createmessage raw={}", hex_encode(params)));
+                    let message_type = u32_le(params, 0) as i8;
+                    let mut off = 4usize;
+                    let receiver_count = if off + 4 <= params.len() { (u32_le(params, off) as usize).min(256) } else { 0 };
+                    off += 4;
+                    let mut receivers = Vec::new();
+                    for _ in 0..receiver_count {
+                        if off + 4 > params.len() {
+                            break;
+                        }
+                        receivers.push(u32_le(params, off));
+                        off += 4;
+                    }
+                    let attr_count = if off + 4 <= params.len() {
+                        let n = (u32_le(params, off) as usize).min(256);
+                        off += 4;
+                        n
+                    } else {
+                        0
+                    };
+                    let mut attributes = Vec::new();
+                    for _ in 0..attr_count {
+                        if off + 5 > params.len() {
+                            break;
+                        }
+                        attributes.push(OlsAttribute {
+                            attribute_type: params[off] as i8,
+                            attribute_value: u32_le(params, off + 1),
+                        });
+                        off += 5;
+                    }
+                    let identity = self.identity_for(session, client_key, identity_hint);
+                    let sender = self.player_for(&identity);
+                    if receivers.is_empty() {
+                        receivers.push(sender.pid);
+                    }
+                    let message = OlsMessage {
+                        message_type,
+                        date: now,
+                        attributes,
+                        ..Default::default()
+                    };
+                    for pid in &receivers {
+                        let list = self.state.messages.entry(*pid).or_default();
+                        if list.len() >= 50 {
+                            list.remove(0);
+                        }
+                        list.push(message.clone());
+                    }
+                    self.append_udp_log(&format!(
+                        "ols createmessage type={} receivers={} identity={}",
+                        message_type,
+                        receivers.len(),
+                        identity
+                    ));
+                    self.save();
                     return rmc_response(proto, call_id, method_id, &[]);
                 }
                 8 => {
-                    let w = RmcWriter::new().u32(0);
+                    let identity = self.identity_for(session, client_key, identity_hint);
+                    let pid = self.player_for(&identity).pid;
+                    let messages = self.state.messages.remove(&pid).unwrap_or_default();
+                    if !messages.is_empty() {
+                        self.save();
+                    }
+                    let mut w = RmcWriter::new().u32(messages.len() as u32);
+                    for m in &messages {
+                        w = w
+                            .u8(m.message_type as u8)
+                            .u8(m.prompt as u8)
+                            .u8(m.drc as u8)
+                            .u8(m.bloomberg as u8);
+                        w = Self::qdatetime(w, m.date);
+                        w = w.u32(m.duration).str(&m.title).str(&m.body);
+                        w = w.u32(m.buttons.len() as u32);
+                        for b in &m.buttons {
+                            w = w.str(b);
+                        }
+                        w = w.u32(m.attributes.len() as u32);
+                        for a in &m.attributes {
+                            w = w.u8(a.attribute_type as u8).u32(a.attribute_value);
+                        }
+                    }
                     return rmc_response(proto, call_id, method_id, &w.out());
                 }
                 9 => {
@@ -2358,17 +2545,102 @@ impl AppState {
                     let w = RmcWriter::new().u8(1).u8(0).u32(medal).str("").str("");
                     return rmc_response(proto, call_id, method_id, &w.out());
                 }
-                12 | 13 | 17 => return rmc_response(proto, call_id, method_id, &[]),
+                12 => {
+                    let id = u32_le(params, 0);
+                    let score = f32_le(params, 4);
+                    let identity = self.identity_for(session, client_key, identity_hint);
+                    self.append_udp_log(&format!(
+                        "ols savescoreinvasion id={} score={} identity={}",
+                        id, score, identity
+                    ));
+                    if score.is_finite() {
+                        let key = format!("{}:{}", identity, id);
+                        let entry = self.state.invasion_scores.entry(key).or_insert(score);
+                        if score > *entry {
+                            *entry = score;
+                        }
+                        self.save();
+                    }
+                    return rmc_response(proto, call_id, method_id, &[]);
+                }
+                13 => {
+                    let id_ghost = u64_le(params, 0);
+                    let id_competition = u32_le(params, 8);
+                    let id_costume = u32_le(params, 12);
+                    let score = f32_le(params, 16);
+                    let identity = self.identity_for(session, client_key, identity_hint);
+                    self.append_udp_log(&format!(
+                        "ols saveghost ghost={} competition={} costume={} score={} identity={}",
+                        id_ghost, id_competition, id_costume, score, identity
+                    ));
+                    self.state.ghosts_saved.insert(id_ghost, SavedGhost { id_competition, id_costume, score });
+                    self.save();
+                    return rmc_response(proto, call_id, method_id, &[]);
+                }
+                17 => {
+                    let identity = self.identity_for(session, client_key, identity_hint);
+                    let count = (u32_le(params, 0) as usize).min(4096);
+                    let mut levels = Vec::new();
+                    for i in 0..count {
+                        let off = 4 + i * 16;
+                        if off + 16 > params.len() {
+                            break;
+                        }
+                        levels.push(OlsLevel {
+                            level_id: u32_le(params, off),
+                            lums_count: u32_le(params, off + 4),
+                            teensies_mask: u32_le(params, off + 8),
+                            best_time: f32_le(params, off + 12),
+                        });
+                    }
+                    self.append_udp_log(&format!(
+                        "ols savelevelprogression identity={} levels={}",
+                        identity, levels.len()
+                    ));
+                    self.state.levels.insert(identity, levels);
+                    self.save();
+                    return rmc_response(proto, call_id, method_id, &[]);
+                }
                 14 => {
                     let by_mode = self.ols_active_by_mode(now);
+                    let identity = self.identity_for(session, client_key, identity_hint);
                     let mut w = RmcWriter::new().u32(4);
                     for position in 0..4 {
                         let Some(c) = &by_mode[position] else { continue };
                         let rem = ((c.end_at - now) as f64 / 1000.0).ceil().max(0.0) as u32;
                         let level_id = ols_level_id_for_challenge(c);
                         let (world, game_mode) = ols_world_mode(level_id);
-                        w = w.u32(ols_challenge_numeric_id(c)).u32(1).u32(0)
-                            .u32(world).u32(game_mode).u32(1).u32(rem).u32(0).u32(0);
+                        let ranked = rank_entries(c, self.ranked_map(&c.id).as_ref());
+                        let participants = (ranked.len() as u32).max(1);
+                        let my_rank = ranked
+                            .iter()
+                            .position(|(_, e)| e.player_id == identity)
+                            .map(|i| i as u32 + 1)
+                            .unwrap_or(1);
+                        let cid = ols_challenge_numeric_id(c) as u64;
+                        let unit = match c.metric.as_str() {
+                            "time" => 0u32,
+                            "distance" => 1u32,
+                            _ => 2u32,
+                        };
+                        let rows: Vec<_> = ranked.iter().take(5).collect();
+                        w = w.u32(ols_challenge_numeric_id(c)).u32(participants).u32(0)
+                            .u32(world).u32(game_mode).u32(my_rank).u32(rem).u32(rows.len() as u32);
+                        for (rank, e) in rows {
+                            let (pid, costume, country, play_level) = match self.state.players.get(&e.player_id) {
+                                Some(p) => (
+                                    p.pid,
+                                    p.stats.costume,
+                                    if p.country.is_empty() { country_id("PL") } else { country_id(&p.country) } as u32,
+                                    p.stats.level.clamp(1, 255) as u32,
+                                ),
+                                None => (PRUDP_PID, 0, 0, 1),
+                            };
+                            let ghost_id = (cid << 32) | pid as u64;
+                            w = w.u32(pid).str(&e.name).u64(ghost_id).u32(costume).u32(country)
+                                .u32(play_level).u32(*rank as u32).f32(entry_score(c, e));
+                        }
+                        w = w.u32(unit);
                     }
                     return rmc_response(proto, call_id, method_id, &w.out());
                 }
