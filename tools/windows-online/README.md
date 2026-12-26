@@ -21,6 +21,11 @@ server:
   `WSAConnect` / `sendto` / `WSASendTo` / `WinHttpConnect` so `*.ubi.com` and
   `*.ubisoft.com` go to the configured server (HTTP 80 -> configured HTTP port,
   PRUDP UDP 21030 unchanged);
+- bootstraps the native OnlineSDK at load: returns a non-empty Uplay password
+  for OLS SSO login, rewrites the exe's hardcoded HTTPS `signupservice.ubi.com`
+  `LogInAndGet` URLs in memory to `http://<server>/UbiAccountService.svc/REST/LoginAndGet`,
+  and enables/calls the OnlineConfig fetch once its manager object exists, so
+  the game logs in over PRUDP and loads challenges without manual patching;
 - in-game Add Friend sends a friend request through the configured server over
   HTTP (`GET/POST http://<server>/api/uplay/friends` with `X-Player-Token`);
   the target can accept or reject it from the Windows manager, browser panel,
@@ -66,11 +71,13 @@ The DLL output is `tools/windows-online/out/uplay_r1_loader.dll` (gitignored).
 
 ## Notes / limits
 
-- Tested by cross-compiling the DLL and comparing the exe's Uplay/WS2_32 import
-  tables on Linux; not exercised on a real Windows desktop in this repo.
+- Exercised with the retail exe under the Wine test environment
+  (`tools/wine-test`): OnlineConfig, UbiAccount login and native PRUDP/OLS
+  session establish on boot. Not yet exercised on a real Windows desktop in
+  this repo.
 - Only plain HTTP (port 80 mapped to the configured HTTP port) and PRUDP/21030
-  are redirected. If a game path uses HTTPS to a Ubisoft host it will not get a
-  valid TLS handshake from this server.
+  are redirected. The SSO login URLs are patched to plain HTTP in memory for
+  this build; other HTTPS Ubisoft paths would not get a valid TLS handshake.
 - Restore the backed-up DLL to return to the stock Ubisoft/Uplay loader.
 - The registry marker `HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\uplay`
   is attempted on load (as in the browser stub). If the game reports Uplay not

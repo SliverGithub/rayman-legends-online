@@ -246,7 +246,13 @@ RET UPLAY_USER_GetUsername(char *buf) {
   return 0;
 }
 RET UPLAY_USER_GetPassword(char *buf) {
-  if (can_write(buf, 64)) buf[0] = 0;
+  // OLS SSO login needs a non-empty password; the server accepts any value.
+  if (can_write(buf, 64)) {
+    const char *pw = "rayman1";
+    int i = 0;
+    while (pw[i] && i < 63) { buf[i] = pw[i]; i++; }
+    buf[i] = 0;
+  }
   return 0;
 }
 RET UPLAY_GetNextEvent(void *ev) {
@@ -559,6 +565,85 @@ static void patch_import_table(HMODULE mod, const char *dll_name,
   }
 }
 
+
+/* ---- native online bootstrap ------------------------------------------- */
+/* The retail exe's OnlineSDK leaves its OnlineConfig fetch flag clear and
+ * points SSO login at dead HTTPS Ubisoft hosts. Patch those URLs in memory
+ * and kick the config manager once it is constructed on the heap (mirrors
+ * the WebWindows harness patch). */
+static void patch_sso_string(BYTE *p, int olen, const char *neu) {
+  if (!p || olen <= 0) return;
+  DWORD oldp = 0;
+  if (VirtualProtect(p, olen, PAGE_READWRITE, &oldp)) {
+    memset(p, 0, olen);
+    memcpy(p, neu, strlen(neu));
+    VirtualProtect(p, olen, oldp, &oldp);
+  }
+}
+static void patch_sso_urls(void) {
+  static const char old1[] = "https://uat-mdc.signupservice.ubi.com/PublicSignupService.svc/REST/LogInAndGet";
+  static const char old2[] = "https://signupservice.ubi.com/PublicSignupService.svc/REST/LogInAndGet";
+  HMODULE exe = GetModuleHandleW(NULL);
+  BYTE *base = (BYTE *)exe;
+  if (!base) return;
+  char neu[128];
+  snprintf(neu, sizeof(neu), "http://%s:%u/UbiAccountService.svc/REST/LoginAndGet",
+    g_server_host, (unsigned)g_http_port);
+  int len = (int)strlen(neu);
+  if (len >= (int)strlen(old1)) return;
+  int patched = 0;
+  if (!memcmp(base + 0x936688, old1, strlen(old1))) { patch_sso_string(base + 0x936688, (int)strlen(old1), neu); patched = 1; }
+  if (!memcmp(base + 0x9366d8, old2, strlen(old2))) { patch_sso_string(base + 0x9366d8, (int)strlen(old2), neu); patched = 1; }
+  if (patched) log_line("patched SSO login URLs");
+}
+typedef void (__fastcall *fetch_fn)(void *);
+static DWORD WINAPI online_fetch_thread(LPVOID unused) {
+  (void)unused;
+  HMODULE exe = GetModuleHandleW(NULL);
+  DWORD vtable = (DWORD)(ULONG_PTR)exe + 0x98df18;
+  DWORD fetch = (DWORD)(ULONG_PTR)exe + 0x184ac0;
+  DWORD manager = 0;
+  for (int tries = 0; tries < 120 && !manager; tries++) {
+    Sleep(250);
+    MEMORY_BASIC_INFORMATION mbi;
+    BYTE *addr = (BYTE *)0x10000;
+    BYTE *limit = (BYTE *)0x80000000;
+    while (addr < limit && VirtualQuery(addr, &mbi, sizeof(mbi))) {
+      BYTE *next = (BYTE *)mbi.BaseAddress + mbi.RegionSize;
+      if (mbi.State == MEM_COMMIT &&
+          (mbi.Protect & (PAGE_READWRITE | PAGE_EXECUTE_READWRITE)) &&
+          !(mbi.Protect & PAGE_GUARD)) {
+        DWORD *d = (DWORD *)mbi.BaseAddress;
+        DWORD *e = (DWORD *)next;
+        while (d + 0x48 < e) {
+          if (*d == vtable) {
+            BYTE *obj = (BYTE *)d;
+            if (obj[0x118] == 0 && *(DWORD *)(obj + 0x11c) == 0) {
+              obj[0x118] = 1;
+              manager = (DWORD)(ULONG_PTR)obj;
+              log_line("OnlineConfig fetch enabled");
+              break;
+            }
+          }
+          d++;
+        }
+      }
+      if (manager) break;
+      addr = next;
+    }
+  }
+  if (manager) {
+    Sleep(300);
+    ((fetch_fn)fetch)((void *)(ULONG_PTR)manager);
+  }
+  return 0;
+}
+static void start_online_bootstrap(void) {
+  patch_sso_urls();
+  HANDLE h = CreateThread(NULL, 0, online_fetch_thread, NULL, 0, NULL);
+  if (h) CloseHandle(h);
+}
+
 static void install_hooks(void) {
   if (g_hooks_installed) return;
   g_hooks_installed = 1;
@@ -580,6 +665,7 @@ static void install_hooks(void) {
     "GetAdaptersAddresses", hook_GetAdaptersAddresses,
     NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
   log_line("uplay_r1_loader online redirect installed");
+  start_online_bootstrap();
 }
 
 BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved) {

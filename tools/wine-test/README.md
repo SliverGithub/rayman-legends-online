@@ -20,5 +20,8 @@ tools/wine-test/run.sh
 - Optional `SAVE_JSON`: installs the longest `raymansave_0` from a WebWindows
   global save JSON into the Wine profile's `Documents/Rayman Legends`.
 
-Known: Rayman boots slowly under software Wine; first screen is
-"Press any button". No game files are downloaded by these scripts.
+Verified under Wine: the retail exe logs into the native OnlineConfig/
+UbiAccount/PRUDP session at boot and enters the Challenges room using the
+DLL's online bootstrap. Rayman boots slowly under software Wine; first screen
+is "Press any button". Challenge playback still requires save Awesomeness
+progress. No game files are downloaded by these scripts.
