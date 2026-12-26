@@ -1633,6 +1633,43 @@ fn entry_score(c: &Challenge, e: &Entry) -> f32 {
     }
 }
 
+/// Bronze..diamond medal cut-offs derived from the current board (top score
+/// sets the scale). Time is lower-is-better, so its thresholds descend.
+fn medal_thresholds(c: &Challenge, ranked: &[(usize, Entry)]) -> [f32; 4] {
+    let values: Vec<f32> = ranked.iter().map(|(_, e)| entry_score(c, e)).filter(|v| *v > 0.0).collect();
+    if values.is_empty() {
+        return match c.metric.as_str() {
+            "time" => [180.0, 120.0, 90.0, 60.0],
+            "distance" => [300.0, 600.0, 900.0, 1200.0],
+            _ => [200.0, 400.0, 600.0, 800.0],
+        };
+    }
+    if c.metric == "time" {
+        let best = values.iter().cloned().fold(f32::INFINITY, f32::min);
+        [best * 2.2, best * 1.7, best * 1.3, best * 1.05]
+    } else {
+        let top = values.iter().cloned().fold(0.0f32, f32::max);
+        [top * 0.25, top * 0.5, top * 0.75, top * 0.9]
+    }
+}
+
+/// Medal enum returned by SaveScore: 0 bronze, 1 silver, 2 gold, 3 diamond.
+fn medal_tier(metric: &str, score: f32, thresholds: &[f32; 4]) -> u32 {
+    if !(score > 0.0) {
+        return 0;
+    }
+    let mut tier = 0u32;
+    for (i, t) in thresholds.iter().enumerate() {
+        let ok = if metric == "time" { score <= *t } else { score >= *t };
+        if ok {
+            tier = i as u32;
+        } else if metric == "time" {
+            break;
+        }
+    }
+    tier
+}
+
 fn clean_country(raw: &str) -> Option<String> {
     let c = raw.trim();
     if c.len() == 2 && c.chars().all(|ch| ch.is_ascii_alphabetic()) {
@@ -2309,6 +2346,7 @@ impl AppState {
                         "ols savescore id={} objective={} score={} costume={}",
                         id, objective, score, costume
                     ));
+                    let mut medal = 0u32;
                     if let Some(challenge) = self.ols_challenge_for_leaderboard_id(id, now) {
                         let identity = self.identity_for(session, client_key, identity_hint);
                         let player = self.player_for(&identity);
@@ -2343,9 +2381,17 @@ impl AppState {
                                 p.name = player.name.clone();
                             }
                             self.save();
+                            let ranked = rank_entries(&challenge, self.ranked_map(&challenge.id).as_ref());
+                            let thresholds = medal_thresholds(&challenge, &ranked);
+                            let score_value = if challenge.metric == "time" {
+                                score.max(0.0)
+                            } else {
+                                score.round().max(0.0)
+                            };
+                            medal = medal_tier(&challenge.metric, score_value, &thresholds);
                         }
                     }
-                    let w = RmcWriter::new().u8(1).u8(0).u32(0).str("").str("");
+                    let w = RmcWriter::new().u8(1).u8(0).u32(medal).str("").str("");
                     return rmc_response(proto, call_id, method_id, &w.out());
                 }
                 12 | 13 | 17 => return rmc_response(proto, call_id, method_id, &[]),
@@ -2394,10 +2440,10 @@ impl AppState {
                         let level_id = ols_level_id_for_challenge(&c);
                         let (world, game_mode) = ols_world_mode(level_id);
                         let (goal, limit) = ols_level_config(level_id);
-                        let base = if goal > 0.0 { goal } else { limit };
                         let seed = id.wrapping_mul(2654435761) & 0x7fffffff;
                         let identity = self.identity_for(session, client_key, identity_hint);
                         let ranked = rank_entries(&c, self.ranked_map(&c.id).as_ref());
+                        let thresholds = medal_thresholds(&c, &ranked);
                         let best = ranked.iter().find(|(_, e)| e.player_id == identity).map(|(_, e)| {
                             if c.metric == "time" { e.time_ms as f32 / 1000.0 } else { metric_value(e, &c.metric) as f32 }
                         }).unwrap_or(0.0);
@@ -2414,7 +2460,7 @@ impl AppState {
                         let w = w.u32(world).u32(game_mode)
                             .u32(my_rank).u32(total_players).str("").u32(seed)
                             .f32(goal).f32(limit).u64(id as u64).f32(best)
-                            .f32(base * 0.25).f32(base * 0.5).f32(base * 0.75).f32(base)
+                            .f32(thresholds[0]).f32(thresholds[1]).f32(thresholds[2]).f32(thresholds[3])
                             .u32(rem);
                         let mut rows = RmcWriter::new().u32(ranked.len() as u32);
                         for (rank, e) in &ranked {
