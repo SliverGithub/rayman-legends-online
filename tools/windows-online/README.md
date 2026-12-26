@@ -13,13 +13,17 @@ server:
   server players;
 - reads the display name from `%LOCALAPPDATA%\RaymanLegendsOnline\name.txt`
   first, then `uplay_stub_name.txt` next to the exe (fallback: `Player`);
-- writes `OnlineConfigHost.txt` (`127.0.0.1`) next to the exe;
+- reads the server address from `server.txt` next to the exe (or
+  `%LOCALAPPDATA%\RaymanLegendsOnline\server.txt`): `host` or
+  `host:http_port`, default `127.0.0.1:80`;
+- writes `OnlineConfigHost.txt` with that host next to the exe;
 - patches the exe's IAT for `getaddrinfo` / `GetAddrInfoW` / `connect` /
   `WSAConnect` / `sendto` / `WSASendTo` / `WinHttpConnect` so `*.ubi.com` and
-  `*.ubisoft.com` go to `127.0.0.1` (HTTP port 80 and PRUDP UDP 21030);
-- in-game Add Friend / My Friends call the server directly over HTTP
-  (`GET/POST http://127.0.0.1/api/uplay/friends` with `X-Player-Token`), so no
-  friend-list files are needed.
+  `*.ubisoft.com` go to the configured server (HTTP 80 -> configured HTTP port,
+  PRUDP UDP 21030 unchanged);
+- in-game Add Friend / My Friends call the configured server directly over
+  HTTP (`GET/POST http://<server>/api/uplay/friends` with `X-Player-Token`), so
+  no friend-list files are needed.
 
 ## Build
 
@@ -38,17 +42,23 @@ The DLL output is `tools/windows-online/out/uplay_r1_loader.dll` (gitignored).
 
 1. Back up the original `uplay_r1_loader.dll` next to `Rayman Legends.exe`.
 2. Copy `out/uplay_r1_loader.dll` next to `Rayman Legends.exe`.
-3. Start the Rust server on the same machine (HTTP 80, UDP 21030):
+3. Create `server.txt` next to `Rayman Legends.exe` with the server address,
+   for example `127.0.0.1` (default port 80), `127.0.0.1:8090`, or a LAN/Tailscale
+   IP such as `100.88.11.116`. If absent, it defaults to `127.0.0.1:80`.
+
+4. Start the Rust server (HTTP port matching `server.txt`, UDP port 21030):
 
    ```powershell
-   .\rayman-online-server.exe --host 127.0.0.1 --port 80 --udp-port 21030 ^
+   .\rayman-online-server.exe --host 0.0.0.0 --port 8090 --udp-port 21030 ^
      --data .\online-data --admin-token CHANGE_ME
    ```
 
-   Binding port 80 may require an elevated prompt or a free port reservation
-   depending on Windows/Steam setup. Start the game normally; the client log is
-   written to `rayman_online_client.log` next to the exe.
-4. Player name: create `%LOCALAPPDATA%\RaymanLegendsOnline\name.txt` (or
+   Keep it loopback or tailnet-only; use `--host 127.0.0.1` when the game runs
+   on the same machine. Binding port 80 may require an elevated prompt or a
+   free port reservation depending on Windows/Steam setup. Start the game
+   normally; the client log is written to `rayman_online_client.log` next to
+   the exe.
+5. Player name: create `%LOCALAPPDATA%\RaymanLegendsOnline\name.txt` (or
    `uplay_stub_name.txt` next to the exe) with one line of text. Names are
    display-only; two players with the same name stay separate on the
    leaderboard because scores are keyed by the per-user token.
@@ -57,9 +67,9 @@ The DLL output is `tools/windows-online/out/uplay_r1_loader.dll` (gitignored).
 
 - Tested by cross-compiling the DLL and comparing the exe's Uplay/WS2_32 import
   tables on Linux; not exercised on a real Windows desktop in this repo.
-- Only plain HTTP/port 80 and PRUDP/21030 are redirected. If a game path uses
-  HTTPS to a Ubisoft host it will not get a valid TLS handshake from this
-  server.
+- Only plain HTTP (port 80 mapped to the configured HTTP port) and PRUDP/21030
+  are redirected. If a game path uses HTTPS to a Ubisoft host it will not get a
+  valid TLS handshake from this server.
 - Restore the backed-up DLL to return to the stock Ubisoft/Uplay loader.
 - The registry marker `HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\uplay`
   is attempted on load (as in the browser stub). If the game reports Uplay not

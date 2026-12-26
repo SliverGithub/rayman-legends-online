@@ -3,9 +3,10 @@
  *
  * Drop this DLL next to Rayman Legends.exe (back up the original first).
  * It answers the 15 Uplay loader imports locally and redirects Ubisoft HTTP
- * host names (onlineconfigservice.ubi.com, *.ubi.com, *.ubisoft.com) to
- * 127.0.0.1, and writes OnlineConfigHost.txt=127.0.0.1 next to the exe.
- * Run rayman-online-server on HTTP port 80 (UDP 21030) on the same machine.
+ * host names (onlineconfigservice.ubi.com, *.ubi.com, *.ubisoft.com) to the
+ * server from server.txt next to the exe (host or host:http_port, default
+ * 127.0.0.1:80), and writes OnlineConfigHost.txt next to the exe.
+ * Run rayman-online-server on the configured HTTP port and UDP 21030.
  *
  * Build (32-bit): make -C tools/windows-online
  */
@@ -30,6 +31,10 @@ static char g_data_dir[MAX_PATH];
 static char g_token_hex[33];
 static unsigned char g_mac[6];
 static int g_hooks_installed = 0;
+static char g_server_host[256] = "127.0.0.1";
+static wchar_t g_server_host_w[256] = L"127.0.0.1";
+static unsigned short g_http_port = 80;
+static unsigned long g_server_ip = 0;
 
 /* ---- tiny file helpers ------------------------------------------------- */
 static void init_paths(void) {
@@ -135,6 +140,55 @@ static void write_game_file(const char *name, const char *contents) {
   }
 }
 
+static void load_server_config(void) {
+  init_paths();
+  char path[MAX_PATH], raw[256];
+  raw[0] = 0;
+  snprintf(path, sizeof(path), "%s\\server.txt", g_dir);
+  int n = read_text_file(path, raw, sizeof(raw));
+  if (n <= 0) {
+    snprintf(path, sizeof(path), "%s\\server.txt", app_data_dir());
+    n = read_text_file(path, raw, sizeof(raw));
+  }
+  if (n > 0) {
+    char *s = raw;
+    while (*s == ' ' || *s == '\t') s++;
+    if (!_strnicmp(s, "http://", 7)) s += 7;
+    else if (!_strnicmp(s, "https://", 8)) s += 8;
+    char *end = s + strlen(s);
+    while (end > s && (end[-1] == '/' || end[-1] == ' ' || end[-1] == '\t')) *--end = 0;
+    char *colon = strrchr(s, ':');
+    if (colon && colon != s && strchr(s, ':') == colon) {
+      char *pe = colon + 1;
+      int port = 0, ok = 1;
+      for (; *pe; pe++) {
+        if (*pe < '0' || *pe > '9') { ok = 0; break; }
+        port = port * 10 + (*pe - '0');
+        if (port > 65535) { ok = 0; break; }
+      }
+      if (ok && port > 0) {
+        g_http_port = (unsigned short)port;
+        *colon = 0;
+      }
+    }
+    int i = 0;
+    while (s[i] && i < 255 && s[i] > 0x20 && s[i] != '/' && s[i] != '\\') {
+      g_server_host[i] = s[i];
+      i++;
+    }
+    g_server_host[i] = 0;
+    if (!g_server_host[0]) {
+      snprintf(g_server_host, sizeof(g_server_host), "127.0.0.1");
+      g_http_port = 80;
+    }
+  }
+  MultiByteToWideChar(CP_ACP, 0, g_server_host, -1, g_server_host_w, 256);
+  g_server_ip = 0;
+  char msg[320];
+  snprintf(msg, sizeof(msg), "server config %s:%u", g_server_host, (unsigned)g_http_port);
+  log_line(msg);
+}
+
 static const char *configured_name(void) {
   init_paths();
   char path[MAX_PATH], buf[64];
@@ -213,7 +267,7 @@ static int uplay_http_call(int post, const char *name, char *out, int outsz) {
   init_identity();
   HINTERNET ses = WinHttpOpen(L"uplay-stub", WINHTTP_ACCESS_TYPE_NO_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
   if (!ses) return -1;
-  HINTERNET con = WinHttpConnect(ses, L"127.0.0.1", 80, 0);
+  HINTERNET con = WinHttpConnect(ses, g_server_host_w, (INTERNET_PORT)g_http_port, 0);
   if (!con) { WinHttpCloseHandle(ses); return -1; }
   HINTERNET req = WinHttpOpenRequest(con, post ? L"POST" : L"GET", L"/api/uplay/friends", NULL,
     WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, 0);
@@ -332,26 +386,54 @@ static WinHttpConnect_fn real_WinHttpConnect;
 static int WSAAPI hook_getaddrinfo(PCSTR node, PCSTR service, const ADDRINFOA *hints, PADDRINFOA *res) {
   if (!real_getaddrinfo) real_getaddrinfo = (getaddrinfo_fn)GetProcAddress(GetModuleHandleA("ws2_32.dll"), "getaddrinfo");
   if (node && is_ubi_host_a(node)) {
-    log_line("redirect getaddrinfo -> 127.0.0.1");
-    node = "127.0.0.1";
+    log_line("redirect getaddrinfo -> server.txt host");
+    node = g_server_host;
   }
   return real_getaddrinfo(node, service, hints, res);
 }
 static int WSAAPI hook_GetAddrInfoW(PCWSTR node, PCWSTR service, const ADDRINFOW *hints, PADDRINFOW *res) {
   if (!real_GetAddrInfoW) real_GetAddrInfoW = (GetAddrInfoW_fn)GetProcAddress(GetModuleHandleA("ws2_32.dll"), "GetAddrInfoW");
   if (node && is_ubi_host_w(node)) {
-    log_line("redirect GetAddrInfoW -> 127.0.0.1");
-    node = L"127.0.0.1";
+    log_line("redirect GetAddrInfoW -> server.txt host");
+    node = g_server_host_w;
   }
   return real_GetAddrInfoW(node, service, hints, res);
+}
+static unsigned long server_ipv4(void) {
+  if (g_server_ip) return g_server_ip;
+  unsigned long direct = inet_addr(g_server_host);
+  if (direct != INADDR_NONE) {
+    g_server_ip = direct;
+    return direct;
+  }
+  if (!real_getaddrinfo)
+    real_getaddrinfo = (getaddrinfo_fn)GetProcAddress(GetModuleHandleA("ws2_32.dll"), "getaddrinfo");
+  struct addrinfo hints, *res = NULL;
+  memset(&hints, 0, sizeof(hints));
+  hints.ai_family = AF_INET;
+  hints.ai_socktype = SOCK_DGRAM;
+  if (real_getaddrinfo && real_getaddrinfo(g_server_host, "0", &hints, &res) == 0 && res) {
+    g_server_ip = ((struct sockaddr_in *)res->ai_addr)->sin_addr.s_addr;
+    freeaddrinfo(res);
+    return g_server_ip;
+  }
+  g_server_ip = htonl(INADDR_LOOPBACK);
+  return g_server_ip;
 }
 static void rewrite_sockaddr(struct sockaddr_storage *ss) {
   if (ss->ss_family == AF_INET) {
     struct sockaddr_in *in = (struct sockaddr_in *)ss;
     unsigned short port = ntohs(in->sin_port);
-    if ((port == 80 || port == 21030) && in->sin_addr.s_addr != htonl(INADDR_LOOPBACK)) {
-      in->sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-      log_line("redirect connect/sendto -> 127.0.0.1");
+    unsigned short newport = port;
+    if (port == 80 || port == g_http_port) newport = g_http_port;
+    else if (port != 21030) return;
+    unsigned long ip = server_ipv4();
+    if (newport != port || in->sin_addr.s_addr != ip) {
+      in->sin_port = htons(newport);
+      in->sin_addr.s_addr = ip;
+      char msg[320];
+      snprintf(msg, sizeof(msg), "redirect sockaddr -> %s:%u", g_server_host, (unsigned)newport);
+      log_line(msg);
     }
   }
 }
@@ -399,8 +481,9 @@ static int WSAAPI hook_WSASendTo(SOCKET s, LPWSABUF bufs, DWORD count, LPDWORD s
 static HINTERNET WINAPI hook_WinHttpConnect(HINTERNET session, LPCWSTR host, INTERNET_PORT port, DWORD reserved) {
   if (!real_WinHttpConnect) real_WinHttpConnect = (WinHttpConnect_fn)GetProcAddress(GetModuleHandleA("winhttp.dll"), "WinHttpConnect");
   if (host && is_ubi_host_w(host)) {
-    log_line("redirect WinHttpConnect -> 127.0.0.1");
-    host = L"127.0.0.1";
+    host = g_server_host_w;
+    if (port == 80) port = (INTERNET_PORT)g_http_port;
+    log_line("redirect WinHttpConnect -> server.txt host");
   }
   return real_WinHttpConnect(session, host, port, reserved);
 }
@@ -475,7 +558,7 @@ static void install_hooks(void) {
   if (g_hooks_installed) return;
   g_hooks_installed = 1;
   init_paths();
-  write_game_file("OnlineConfigHost.txt", "127.0.0.1");
+  write_game_file("OnlineConfigHost.txt", g_server_host);
   HMODULE exe = GetModuleHandleW(NULL);
   patch_import_table(exe, "ws2_32.dll",
     "getaddrinfo", hook_getaddrinfo,
@@ -497,6 +580,8 @@ static void install_hooks(void) {
 BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved) {
   (void)inst; (void)reserved;
   if (reason == DLL_PROCESS_ATTACH) {
+    init_paths();
+    load_server_config();
     init_identity();
     create_marker();
     install_hooks();
