@@ -1,9 +1,5 @@
 # Rayman Legends Online
 
-**Live interactive demo (no game assets required):** https://slivergithub.github.io/rayman-legends-online/
-
-The demo runs the challenge rotation, scoring, medal, leaderboard, history and OLS method list in the browser with synthetic data. The actual game client requires your own legal copy of Rayman Legends.
-
 Self-hosted online/challenges server for Rayman Legends (PC), with native
 Ubisoft protocol support and Windows client tools.
 
