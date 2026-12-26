@@ -3725,6 +3725,114 @@ mod tests {
     }
 
     #[test]
+    fn remaining_ols_methods_roundtrip() {
+        let tmp = std::env::temp_dir().join(format!("rl-rust-ols-all-{}", now_ms()));
+        let cfg = normalize_config(&Value::Null).unwrap();
+        let mut app = AppState::load(cfg, String::new(), None, tmp.clone()).unwrap();
+        let mut p = app.player_for("alice");
+        p.name = "Alice".to_string();
+        p.country = "PL".to_string();
+        let pid = p.pid;
+        app.state.players.insert("alice".to_string(), p);
+        let mut session = Session {
+            server_sig: 0,
+            client_sig: 0,
+            client_session: 0,
+            server_session: 0,
+            server_seq: 1,
+            sequence: 0,
+            identity: Some("alice".to_string()),
+        };
+        let hint = Some("alice");
+        let call = |app: &mut AppState, session: &mut Session, method: u32, params: &[u8]| {
+            app.dispatch_rmc(200, 1, method, params, session, "http", hint)
+        };
+
+        // 17 SaveLevelProgression
+        let mut params = 2u32.to_le_bytes().to_vec();
+        for (id, lums, mask, time) in [(10u32, 50u32, 7u32, 12.5f32), (11, 60, 15, 9.25)] {
+            params.extend_from_slice(&id.to_le_bytes());
+            params.extend_from_slice(&lums.to_le_bytes());
+            params.extend_from_slice(&mask.to_le_bytes());
+            params.extend_from_slice(&time.to_le_bytes());
+        }
+        call(&mut app, &mut session, 17, &params);
+        assert_eq!(app.state.levels["alice"].len(), 2);
+        assert_eq!(app.state.levels["alice"][1].level_id, 11);
+
+        // 12 SaveScoreInvasion
+        let mut params = 0x1234u32.to_le_bytes().to_vec();
+        params.extend_from_slice(&99.5f32.to_le_bytes());
+        call(&mut app, &mut session, 12, &params);
+        assert_eq!(app.state.invasion_scores["alice:4660"], 99.5);
+
+        // 13 SaveGhost
+        let mut params = 0xabcu64.to_le_bytes().to_vec();
+        params.extend_from_slice(&77u32.to_le_bytes());
+        params.extend_from_slice(&5u32.to_le_bytes());
+        params.extend_from_slice(&12.5f32.to_le_bytes());
+        call(&mut app, &mut session, 13, &params);
+        let g = &app.state.ghosts_saved[&0xabc];
+        assert_eq!((g.id_competition, g.id_costume, g.score), (77, 5, 12.5));
+
+        // 7 CreateMessage -> 8 QueryMessage
+        let mut params = 2u32.to_le_bytes().to_vec();
+        params.extend_from_slice(&1u32.to_le_bytes());
+        params.extend_from_slice(&pid.to_le_bytes());
+        params.extend_from_slice(&1u32.to_le_bytes());
+        params.push(5u8);
+        params.extend_from_slice(&1234u32.to_le_bytes());
+        call(&mut app, &mut session, 7, &params);
+        assert_eq!(app.state.messages[&pid].len(), 1);
+        let reloaded = AppState::load(app.cfg.clone(), app.seed.clone(), None, tmp.clone()).unwrap();
+        assert_eq!(reloaded.state.levels["alice"].len(), 2);
+        assert!(reloaded.state.ghosts_saved.contains_key(&0xabc));
+        let mut app = reloaded;
+        let reply = call(&mut app, &mut session, 8, &[]);
+        assert_eq!(u32_le(&reply, 16), 1);
+        assert!(app.state.messages.is_empty());
+
+        // 6 QueryUbisoftProfiles returns self
+        let reply = call(&mut app, &mut session, 6, &[]);
+        assert_eq!(u32_le(&reply, 16), 1);
+        let mut off = 20usize;
+        assert_eq!(u32_le(&reply, off), pid);
+        off += 4;
+        let name_len = u16::from_le_bytes([reply[off], reply[off + 1]]) as usize;
+        assert!(name_len >= 6);
+        assert_eq!(&reply[off + 2..off + 2 + 5], b"Alice");
+
+        // 3 SaveProfile competition medals (yesterday daily normal scored)
+        let now = now_ms();
+        let past = build_challenge("2026-12-25-daily-normal", &app.cfg, &app.seed).unwrap();
+        app.state.challenges.insert(past.id.clone(), past.clone());
+        app.state.scores.entry(past.id.clone()).or_default().insert(
+            "alice".to_string(),
+            Entry {
+                player_id: "alice".to_string(),
+                name: "Alice".to_string(),
+                time_ms: 0,
+                distance: 100,
+                lums: 0,
+                deaths: 0,
+                restarts: 0,
+                completed: true,
+                submitted_at: now,
+                attempts: 1,
+            },
+        );
+        let reply = call(&mut app, &mut session, 3, &[]);
+        assert!(u16::from_le_bytes([reply[16], reply[17]]) >= 1);
+
+        // 14 QueryCompetitionsInfos has real participant/rank/row data
+        let reply = call(&mut app, &mut session, 14, &[]);
+        assert_eq!(u32_le(&reply, 16), 4);
+        let participants = u32_le(&reply, 24);
+        assert!(participants >= 1);
+        let _ = fs::remove_dir_all(tmp);
+    }
+
+    #[test]
     fn country_ids_match_game_table() {
         assert_eq!(country_id("PL"), 177);
         assert_eq!(country_id("fr"), 76);
